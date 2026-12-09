@@ -49,3 +49,6 @@ aetos_multiam/objects/assets/
 # next to them are committed (the README table embeds them), the ~11 MB
 # source mp4s are not. Re-render with --video.
 resources/*.mp4
+
+# Asset/simulator probes and checks: kept on the local machine only
+debug/
