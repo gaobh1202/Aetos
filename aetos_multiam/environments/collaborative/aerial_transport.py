@@ -100,9 +100,32 @@ class AerialTransport(CollaborativeAerialEnv):
         self.carry_box.spawn(ns)
         if self.cfg.task.get("filter_box_arm_contacts", False):
             self._filter_box_arm_contacts()
+        self._finger_pad_friction()
 
         # Everything here is inside the template env and gets cloned.
         return []
+
+    def _finger_pad_friction(self) -> None:
+        """Friction of the amov950_airbot fingers (authored before the sim starts): without it the handle bar
+        slides out of the gripper under the box's weight. See drones/amov_drone_arm.py."""
+        from isaacsim.core.utils.stage import get_current_stage
+        from pxr import Usd, UsdPhysics, UsdShade
+
+        from aetos_multiam.robots.drones.amov_drone_arm import FINGER_PAD_FRICTION
+
+        stage = get_current_stage()
+        for i, am in enumerate(self.aerial_manipulators):
+            if am.cfg.drone_type != "amov_drone_arm":
+                continue
+            root = stage.GetPrimAtPath(f"{self.template_env_ns}/am_{i}_0")
+            for body in [x for x in Usd.PrimRange(root) if x.GetName() in FINGER_PAD_FRICTION and x.HasAPI(UsdPhysics.RigidBodyAPI)]:
+                mat = UsdShade.Material.Define(stage, f"{body.GetPath()}/pad_material")
+                api = UsdPhysics.MaterialAPI.Apply(mat.GetPrim())
+                api.CreateStaticFrictionAttr(FINGER_PAD_FRICTION[body.GetName()])
+                api.CreateDynamicFrictionAttr(FINGER_PAD_FRICTION[body.GetName()])
+                for prim in Usd.PrimRange(body):
+                    if prim.HasAPI(UsdPhysics.CollisionAPI):
+                        UsdShade.MaterialBindingAPI.Apply(prim).Bind(mat, UsdShade.Tokens.weakerThanDescendants, "physics")
 
     #: SO101 links the box may not collide with when contacts are filtered.
     ARM_LINKS = ("base", "shoulder", "upper_arm", "lower_arm", "wrist", "gripper", "jaw")

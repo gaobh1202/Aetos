@@ -96,22 +96,26 @@ def _parse(text: str) -> dict:
     return json.loads(text[text.index("{"): text.rindex("}") + 1])
 
 
-def _schema_errors(plan) -> List[str]:
+def _schema_errors(plan, schema=PLAN_SCHEMA) -> List[str]:
     import jsonschema
 
-    v = jsonschema.Draft202012Validator(PLAN_SCHEMA)
+    v = jsonschema.Draft202012Validator(schema)
     return [f"at {'/'.join(map(str, e.absolute_path)) or 'top level'}: {e.message}" for e in v.iter_errors(plan)]
 
 
 def plan_with_vlm(scene: dict, image: Optional[Path] = None, model: Optional[str] = None,
-                  base_url: Optional[str] = None, repairs: int = 2) -> Tuple[dict, List[dict]]:
+                  base_url: Optional[str] = None, repairs: int = 2, library=None) -> Tuple[dict, List[dict]]:
     """Returns (plan, attempts). A plan that is malformed or that the validator rejects is sent back with the
-    objections, up to `repairs` times; attempts records every round (plan, errors, token usage)."""
+    objections, up to `repairs` times; attempts records every round (plan, errors, token usage).
+    `library`: a module with system_prompt(), PLAN_SCHEMA and validate_plan() for another task's skills
+    (handover.py); default: the transport skills of plan.py."""
     import openai
 
     model = model or os.environ.get("AETOS_VLM_MODEL", MODEL)
     client = openai.OpenAI(api_key=api_key(), base_url=base_url or os.environ.get("AETOS_VLM_BASE_URL", BASE_URL))
-    messages = [{"role": "system", "content": system_prompt()},
+    prompt, schema, validate = ((library.system_prompt(), library.PLAN_SCHEMA, library.validate_plan) if library
+                                else (system_prompt(), PLAN_SCHEMA, validate_plan))
+    messages = [{"role": "system", "content": prompt},
                 {"role": "user", "content": _user_content(scene, image)}]
     attempts: List[dict] = []
     for _ in range(repairs + 1):
@@ -124,8 +128,8 @@ def plan_with_vlm(scene: dict, image: Optional[Path] = None, model: Optional[str
             raise RuntimeError("the plan was cut off (finish_reason = length)")
         try:
             plan = _parse(text)
-            errors = _schema_errors(plan)
-            errors = errors or validate_plan(plan, scene)  # the semantic checks assume a well-formed plan
+            errors = _schema_errors(plan, schema)
+            errors = errors or validate(plan, scene)  # the semantic checks assume a well-formed plan
         except (ValueError, json.JSONDecodeError) as e:
             plan, errors = None, [f"the answer is not a JSON object: {e}"]
         attempts.append(dict(plan=plan, raw=text if plan is None else None, errors=errors, **usage))

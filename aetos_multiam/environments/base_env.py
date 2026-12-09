@@ -56,6 +56,12 @@ class AetosEnv(IsaacEnv):
         self._setup_references()
 
     def _design_scene(self) -> Optional[List[str]]:
+        # GPU contact solving can be used with CPU tensor readback. This is
+        # useful on GPUs newer than the installed PyTorch CUDA kernels.
+        if self.cfg.sim.get("gpu_dynamics", False):
+            physics = self.sim.get_physics_context()
+            physics.enable_gpu_dynamics(True)
+            physics.set_broadphase_type("GPU")
         return self._load_model()
 
     def _set_specs(self) -> None:

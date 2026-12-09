@@ -12,6 +12,13 @@ The loop is SuperMimic's (Liao et al., CoRL 2026, docs/2610.28480v2.pdf), fitted
    through it (analytic gradients). The reward and the observation are the env's own functions, computed from
    the predicted state; a critic, fitted to GAE returns of the same imagined rollouts, closes the horizon.
 
+With --latent Z the model and the policy also get a context z (Z numbers): an encoder's summary of the drone's
+own last 16 control steps (aerial_waypoint_track.context_features). It is trained through the model's
+prediction loss, so it comes to hold what the state alone does not say and the motion gives away -- a payload,
+a push, a tether to something else (task.payload_max_n, push_max_n, tether_prob), none of which the policy is
+shown. The model is then NOT given the payload force: z has to carry it. In imagined rollouts the history
+window rolls on with the imagined states. encoder.pt is written next to actor.pt.
+
 Differences from the paper: the exogenous inputs (reference route, arm targets, payload) take the place of its
 goal and sim context; termination is the env's rule, smoothed, instead of a learned head.
 
@@ -48,6 +55,8 @@ p.add_argument("--gamma", type=float, default=0.99)
 p.add_argument("--lam", type=float, default=0.95)
 p.add_argument("--lr", type=float, default=2e-4)
 p.add_argument("--log-every", type=int, default=50)
+p.add_argument("--latent", type=int, default=0, metavar="Z", help="size of the latent context (0: none, the model is told the payload)")
+p.add_argument("--task", default="AerialWaypointTrack", help="task config: AerialWaypointTrack (iris650_soarm100) or AerialWaypointTrackAirbot (amov950_airbot_bottom)")
 p.add_argument("--override", nargs="*", default=[], help="extra hydra overrides, e.g. ++task.arm_obs=state")
 args = p.parse_args()
 
@@ -57,7 +66,7 @@ from omegaconf import OmegaConf  # noqa: E402
 from aetos_multiam import init_simulation_app  # noqa: E402
 
 with initialize_config_dir(version_base=None, config_dir=str(REPO / "cfg")):
-    cfg = compose(config_name="train", overrides=["task=AerialWaypointTrack", "headless=true", f"seed={args.seed}",
+    cfg = compose(config_name="train", overrides=[f"task={args.task}", "headless=true", f"seed={args.seed}",
                                                   f"++task.env.num_envs={args.num_envs}", *args.override])
 OmegaConf.resolve(cfg)
 OmegaConf.set_struct(cfg, False)
@@ -87,19 +96,29 @@ try:
     def mlp(i, o, h=256):
         return nn.Sequential(nn.Linear(i, h), nn.LayerNorm(h), nn.ReLU(), nn.Linear(h, h), nn.ReLU(), nn.Linear(h, o)).to(dev)
 
-    actor = mlp(obs_dim, 2 * act_dim)  # the SAC script's actor; only the mean half is used
+    Z, HIST = args.latent, awt.HIST
+    enc = awt.make_encoder(Z).to(dev) if Z else None
+
+    def ctx(Sh, Ah, Vh, s):  # the latent context, (..., Z); nothing without --latent
+        return enc(awt.context_features(Sh, Ah, Vh, s)) if Z else s[..., :0]
+
+    def roll(Sh, Ah, Vh, s, a):  # the window after action a was taken in state s
+        return (torch.cat([Sh[:, 1:], s.unsqueeze(1)], 1), torch.cat([Ah[:, 1:], a.unsqueeze(1)], 1),
+                torch.cat([Vh[:, 1:], torch.ones_like(Vh[:, :1])], 1))
+
+    actor = mlp(obs_dim + Z, 2 * act_dim)  # the SAC script's actor; only the mean half is used
     with torch.no_grad():  # start at hover thrust, zero rates
         actor[-1].weight.mul_(0.01)
         actor[-1].bias.zero_()
         actor[-1].bias[3] = math.atanh(2 * env.hover_frac - 1)
-    crit_dim = obs_dim + 1 + 4 + 3  # full observation + payload, throttles, rate integrator
+    crit_dim = obs_dim + 1 + 4 + 3 + Z  # full observation + payload, throttles, rate integrator, context
     critic = mlp(crit_dim, 1)
     V_SCALE = 1.0 / (1.0 - args.gamma)
 
     def pi(obs):
         return torch.tanh(actor(obs)[..., :act_dim])
 
-    WM_IN = 3 + 3 + 3 + 6 + 6 + 4 + 3 + 4 + 6 + 1
+    WM_IN = 3 + 3 + 3 + 6 + 6 + 4 + 3 + 4 + 6 + 1 + Z
     WM_OUT = 3 + 3 + 3 + 3 + 6 + 6 + 4 + 3
     h = args.wm_hidden
     wm = nn.Sequential(nn.Linear(WM_IN, h), nn.LayerNorm(h), nn.SiLU(), nn.Linear(h, h), nn.SiLU(),
@@ -134,14 +153,16 @@ try:
         return torch.cat([rot(p2 - p0) - rot(v) * dt, vee(Rt @ R2) - w * dt, rot(v2 - v), w2 - w,
                           jp2 - jp - jv * dt, jv2 - jv, th2 - th, it2 - it], -1)
 
-    def wm_step(s, a, arm_tgt, load):
+    def wm_step(s, a, arm_tgt, load, z):
         """One control step of the learned dynamics. Everything is expressed in the body frame, so the model
         does not depend on where the drone is or which way it faces."""
         p0, R, v, w, jp, jv, th, it = split(s)
         Rt = R.transpose(-1, -2)
         vb = (Rt @ v.unsqueeze(-1)).squeeze(-1)
         arm_in = torch.zeros_like(jp) if args.wm_no_arm else (arm_tgt - jp) / 0.3
-        x = torch.cat([R[..., 2, :], vb / 2, w / 2, jp / 1.5, jv / 2, th, it / 0.5, a, arm_in, load.unsqueeze(-1) / 3], -1)
+        if Z:  # the context has to say what is pulling on the drone
+            load = torch.zeros_like(load)
+        x = torch.cat([R[..., 2, :], vb / 2, w / 2, jp / 1.5, jv / 2, th, it / 0.5, a, arm_in, load.unsqueeze(-1) / 3, z], -1)
         d = wm(x) * wm_scale
         rot = lambda x: (R @ x.unsqueeze(-1)).squeeze(-1)  # noqa: E731  body -> world
         return torch.cat([p0 + rot(vb * dt + d[..., 0:3]), (R @ so3_exp(w * dt + d[..., 3:6])).reshape(*s.shape[:-1], 9),
@@ -160,11 +181,12 @@ try:
             * (1 - torch.sigmoid((0.3 - z) / 0.03))
         return 1 - ok
 
-    def critic_in(s, last_a, exo, yaw):
+    def critic_in(s, last_a, exo, yaw, z):
         return torch.cat([policy_obs(s, last_a, exo, yaw, "preview"), exo[..., 0, X_LOAD:X_LOAD + 1] / 3,
-                          s[..., S_THR], s[..., S_INT]], -1)
+                          s[..., S_THR], s[..., S_INT], z], -1)
 
-    opt_wm = torch.optim.Adam(wm.parameters(), lr=args.lr)
+    wm_params = [*wm.parameters(), *(enc.parameters() if Z else ())]
+    opt_wm = torch.optim.Adam(wm_params, lr=args.lr)
     opt_pi = torch.optim.Adam(actor.parameters(), lr=args.lr, betas=(0.9, 0.95))
     opt_v = torch.optim.Adam(critic.parameters(), lr=args.lr)
 
@@ -178,8 +200,16 @@ try:
 
     def sample(batch, span):
         """Random (step, env) whose `span` following steps are all in the buffer."""
-        back = torch.randint(span, size + 1, (batch,), device=dev)
+        back = torch.randint(span, size + 1 - (HIST if Z else 0), (batch,), device=dev)  # with HIST steps before it, for the context
         return (ptr - back) % C, torch.randint(0, N, (batch,), device=dev)
+
+    def history(t0, e):
+        """The window before buffer step t0 of env e: (states, actions, 1 where the step is of the same episode)."""
+        if not Z:
+            return None, None, None
+        idx, ee = (t0.unsqueeze(-1) - HIST + torch.arange(HIST, device=dev)) % C, e.unsqueeze(-1)
+        same = (1 - buf["done"][idx, ee]).flip(-1).cumprod(-1).flip(-1)  # no episode ended between that step and t0
+        return buf["s"][idx, ee], buf["a"][idx, ee], same
 
     def fit_wm():
         t0, e = sample(args.wm_batch, K)
@@ -189,12 +219,16 @@ try:
         exo = buf["exo"][t0, e, :K]
         alive = torch.cat([torch.ones_like(D[:, :1]), (1 - D[:, :-1]).cumprod(-1)], -1)  # same episode as step 0
         s, loss = buf["s"][t0, e], 0.0
+        Sh, Ah, Vh = history(t0, e)
         for j in range(K):
-            s = wm_step(s, A[:, j], exo[:, j, X_ARM], exo[:, j, X_LOAD])
+            s_in = s
+            s = wm_step(s, A[:, j], exo[:, j, X_ARM], exo[:, j, X_LOAD], ctx(Sh, Ah, Vh, s))
+            if Z:
+                Sh, Ah, Vh = roll(Sh, Ah, Vh, s_in, A[:, j])
             loss = loss + (alive[:, j] * state_err(s, S2[:, j]).square().mean(-1)).sum()
         loss = loss / alive.sum()
         opt_wm.zero_grad(); loss.backward()
-        nn.utils.clip_grad_norm_(wm.parameters(), 1.0)
+        nn.utils.clip_grad_norm_(wm_params, 1.0)
         opt_wm.step()
         return loss.item()
 
@@ -206,35 +240,44 @@ try:
         D = buf["done"][steps, e.unsqueeze(-1)]
         ok = D[:, :-1].sum(-1) == 0
         s, exo = buf["s"][t0, e], buf["exo"][t0, e, :K]
+        Sh, Ah, Vh = history(t0, e)
         for j in range(K):
-            s = wm_step(s, buf["a"][steps[:, j], e], exo[:, j, X_ARM], exo[:, j, X_LOAD])
+            s_in, a_j = s, buf["a"][steps[:, j], e]
+            s = wm_step(s, a_j, exo[:, j, X_ARM], exo[:, j, X_LOAD], ctx(Sh, Ah, Vh, s))
+            if Z:
+                Sh, Ah, Vh = roll(Sh, Ah, Vh, s_in, a_j)
         err = state_err(s, buf["s2"][steps[:, -1], e]) * wm_scale
         return (err[ok, 0:3].norm(dim=-1).mean().item() * 1e3, err[ok, 3:6].norm(dim=-1).mean().rad2deg().item())
 
     def improve_policy():
         t0, e = sample(args.pi_batch, 1)
         s, prev, exo, yaw = buf["s"][t0, e], buf["pa"][t0, e], buf["exo"][t0, e], buf["yaw"][t0, e]
-        for q in (*wm.parameters(), *critic.parameters()):
+        for q in (*wm_params, *critic.parameters()):
             q.requires_grad_(False)
         c, disc, J = torch.ones_like(yaw), 1.0, 0.0
         xs, rs, ds = [], [], []
+        Sh, Ah, Vh = history(t0, e)
         for t in range(H):
-            xs.append(critic_in(s, prev, exo[:, t:], yaw).detach())
-            a = pi(policy_obs(s, prev, exo[:, t:], yaw, env.arm_obs))
-            s = wm_step(s, a, exo[:, t, X_ARM], exo[:, t, X_LOAD])
+            z = ctx(Sh, Ah, Vh, s)
+            xs.append(critic_in(s, prev, exo[:, t:], yaw, z).detach())
+            a = pi(torch.cat([policy_obs(s, prev, exo[:, t:], yaw, env.arm_obs), z], -1))
+            s_in = s
+            s = wm_step(s, a, exo[:, t, X_ARM], exo[:, t, X_LOAD], z)
+            if Z:
+                Sh, Ah, Vh = roll(Sh, Ah, Vh, s_in, a)
             d = soft_fail(s, exo[:, t + 1], yaw)
             r = tracking_reward(s, a, prev, exo[:, t + 1], yaw, rw) - fail_pen * d
             J = J + disc * c * r
             c, disc, prev = c * (1 - d), disc * args.gamma, a
             rs.append(r.detach()); ds.append(d.detach())
-        x_last = critic_in(s, prev, exo[:, H:], yaw)
+        x_last = critic_in(s, prev, exo[:, H:], yaw, ctx(Sh, Ah, Vh, s))
         if not args.no_critic:
             J = J + disc * c * critic(x_last).squeeze(-1) * V_SCALE
         loss = -J.mean() / H
         opt_pi.zero_grad(); loss.backward()
         nn.utils.clip_grad_norm_(actor.parameters(), 1.0)
         opt_pi.step()
-        for q in (*wm.parameters(), *critic.parameters()):
+        for q in (*wm_params, *critic.parameters()):
             q.requires_grad_(True)
         if not args.no_critic:  # GAE(lambda) returns of the imagined rollout, then regress the critic on them
             with torch.no_grad():
@@ -257,6 +300,7 @@ try:
     exo = env.wm_exo(W)
     o_chk = policy_obs(td[WMS], env.last_action[:, 0], exo, env.ref_yaw, env.arm_obs)
     assert torch.allclose(o_chk, td[OBS][:, 0], atol=1e-5), "policy_obs does not reproduce the env's observation"
+    hS, hA, hV = torch.zeros(N, HIST, STATE_DIM, device=dev), torch.zeros(N, HIST, act_dim, device=dev), torch.zeros(N, HIST, device=dev)
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -270,7 +314,7 @@ try:
         s, obs, prev = td[WMS], td[OBS], env.last_action[:, 0].clone()
         exo, yaw = env.wm_exo(W), env.ref_yaw.clone()
         with torch.no_grad():
-            a = (pi(obs[:, 0]) + args.noise * torch.randn(N, act_dim, device=dev)).clamp(-1, 1)
+            a = (pi(torch.cat([obs[:, 0], ctx(hS, hA, hV, s)], -1)) + args.noise * torch.randn(N, act_dim, device=dev)).clamp(-1, 1)
         td.set(ACT, a.unsqueeze(1))
         out, td = env.step_and_maybe_reset(td)
         nxt = out["next"]
@@ -281,6 +325,8 @@ try:
             r_chk = tracking_reward(nxt[WMS], a, prev, exo[:, 1], yaw, rw) - fail_pen * nxt["terminated"].reshape(N)
             assert torch.allclose(r_chk, nxt["agents", "reward"].reshape(N), atol=1e-4), "tracking_reward != env reward"
         done = nxt["done"].reshape(N)
+        hS, hA, hV = roll(hS, hA, hV, s, a)
+        hV[done] = 0.0  # a new episode starts with no history
         if done.any():
             for k in keys:
                 src = nxt["terminated"].float() if k == "terminated_early" else nxt["stats", k]
@@ -308,7 +354,10 @@ try:
                   f"wm_loss={l_wm:.3g} wm_{K}step_err={e_pos:.1f} mm {e_att:.2f} deg imagined_r={r_im:.3f}", flush=True)
             ep = {k: [] for k in keys}
             torch.save(actor.state_dict(), out_dir / "actor.pt")
-            torch.save({"wm": wm.state_dict(), "scale": wm_scale, "critic": critic.state_dict(), "args": vars(args)},
+            if Z:
+                torch.save(enc.state_dict(), out_dir / "encoder.pt")
+            torch.save({"wm": wm.state_dict(), "scale": wm_scale, "critic": critic.state_dict(), "args": vars(args),
+                        "encoder": enc.state_dict() if Z else None},
                        out_dir / "wm.pt")
 except Exception:
     import traceback

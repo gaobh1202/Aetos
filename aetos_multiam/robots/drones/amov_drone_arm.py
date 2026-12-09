@@ -42,6 +42,22 @@ USD_PATH = osp.join(_AETOS_USD_PATH, "amov_drone_arm", "amov_drone_arm_1.usd")  
 PARAM_PATH = osp.join(_AETOS_ASSET_PATH, "usd", "amov_drone_arm_1.yaml")  # copied from the OmniDrones fork
 
 
+#: Joint drives to fly this robot with its arm's dynamics fully coupled (kp N.m/rad, kd N.m.s/rad; fingers N/m,
+#: N.s/m). The USD authors kp 5.7e8 / kd 5.7e4 on the six arm joints behind 24 / 8 N.m effort limits: a drive
+#: that is saturated or rigid, and on a floating 10 kg base it throws the airframe over within half a second
+#: (AerialWaypointTrack, classical controller, arm at rest: 100 % of episodes). These are the AIRBOT Play's own
+#: MJCF position gains (robot.xml) with damping added; with them the same controller flies it (1.6 % failed).
+#: The fingers are separate joints (the real gripper couples them), authored kp 1e7 behind a 15 N limit, which
+#: saturates against a grasped bar and leaves nothing to carry it: a 5 kN/m spring with a 100 N limit holds it.
+ARM_DRIVE_GAINS = {"joint1": (1000.0, 50.0), "joint2": (1000.0, 50.0), "joint3": (1000.0, 50.0),
+                   "joint4": (350.0, 15.0), "joint5": (350.0, 15.0), "joint6": (100.0, 5.0)}
+FINGER_DRIVE_GAINS = {"endleft": (5000.0, 100.0), "endright": (5000.0, 100.0)}
+FINGER_MAX_EFFORT = 100.0
+#: The finger colliders carry no physics material; with the default friction a bar held between the flat finger
+#: faces slides out along them under load. Rubber pads (scripts/arm_skill_robots.py: pad_friction).
+FINGER_PAD_FRICTION = {"gripper_left": 1.2, "gripper_right": 1.2}
+
+
 class AmovDroneArm(_OmniDronesAmovDrone):
     """950mm AmovDrone with the airbot_play arm+gripper pre-baked in -- the
     real asset, not a runtime-mounted stand-in."""

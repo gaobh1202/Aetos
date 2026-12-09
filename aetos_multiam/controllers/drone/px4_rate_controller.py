@@ -51,6 +51,23 @@ PX4_MAX_BODY_RATE_DEG = (220.0, 220.0, 200.0)
 RATE_GAINS = {
     "iris_650": dict(p=(20.0, 20.0, 6.0), i=(10.0, 10.0, 2.0), d=(0.05, 0.05, 0.0),
                      int_lim=(8.0, 8.0, 3.0), d_cutoff_hz=30.0),
+    # amov_drone_arm_1 (950 mm, 13.3 kg with the AIRBOT arm): its Lee rate gains over its inertia are the
+    # same 14 1/s on roll / pitch and 2.1 1/s on yaw as the iris_650's, so the same loop is used.
+    "amov_drone_arm_1": dict(p=(20.0, 20.0, 6.0), i=(10.0, 10.0, 2.0), d=(0.05, 0.05, 0.0),
+                             int_lim=(8.0, 8.0, 3.0), d_cutoff_hz=30.0),
+    # Same angular-acceleration bandwidth for the planar UAQuad; its own
+    # inertia and 23 N/rotor allocation are used below. Simulation gains,
+    # not a claim that these parameters transfer to a physical PX4 vehicle.
+    "ambench_600": dict(p=(20.0, 20.0, 6.0), i=(10.0, 10.0, 2.0), d=(0.05, 0.05, 0.0),
+                       int_lim=(8.0, 8.0, 3.0), d_cutoff_hz=30.0),
+    # AerialCabinetGrasp's two airframes, same loop again: their Lee rate gains over their inertia are the same
+    # 14.3 1/s on roll / pitch and 2.1 1/s on yaw (lee_controller_ambench_750.yaml, lee_controller_hummingbird.yaml).
+    # ambench_750 is flown through its 4-DOF mixer (its rotors' cant is not used for lateral force). Simulation
+    # gains, not tuned on hardware.
+    "ambench_750": dict(p=(20.0, 20.0, 6.0), i=(10.0, 10.0, 2.0), d=(0.05, 0.05, 0.0),
+                        int_lim=(8.0, 8.0, 3.0), d_cutoff_hz=30.0),
+    "hummingbird": dict(p=(20.0, 20.0, 6.0), i=(10.0, 10.0, 2.0), d=(0.05, 0.05, 0.0),
+                        int_lim=(8.0, 8.0, 3.0), d_cutoff_hz=30.0),
 }
 
 

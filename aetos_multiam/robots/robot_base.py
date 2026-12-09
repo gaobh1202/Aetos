@@ -96,6 +96,10 @@ class AerialManipulatorBase:
 
         self.arm_joint_indices: Optional[torch.Tensor] = None
         self.gripper_joint_indices: Optional[torch.Tensor] = None
+        #: World-frame force (num_envs, 3) added to the drone body on every physics step, or
+        #: None. Set by the environment (wind, rotor wash of a neighbour); see apply_action.
+        self.external_force: Optional[torch.Tensor] = None
+        self._external_force_hooked = False
 
     def spawn(self, translations=None, orientations=None, prim_paths: Sequence[str] = None) -> List:
         if translations is None:
@@ -550,6 +554,27 @@ class AerialManipulatorBase:
                 f"action vector at the wrong offset instead of failing here."
             )
 
+    def _hook_external_force(self) -> None:
+        """Add ``external_force`` to the one force write the drone makes per physics step.
+
+        Every drone class ends ``apply_action`` with a single
+        ``base_link.apply_forces_and_torques_at_pos(forces, torques, is_global=True)``;
+        a second write would replace it, so the force has to ride on that call.
+        Installed on first use, i.e. after every task has put its own wrapper
+        (payload force) on the same method, so this one is outermost and its
+        force reaches them as part of ``forces``.
+        """
+        inner = self.drone.base_link.apply_forces_and_torques_at_pos
+
+        def hooked(forces=None, torques=None, positions=None, is_global=True, **kwargs):
+            if self.external_force is not None and forces is not None:
+                assert is_global, "external_force is a world-frame force"
+                forces = forces + self.external_force.reshape(forces.shape)
+            return inner(forces, torques, positions, is_global=is_global, **kwargs)
+
+        self.drone.base_link.apply_forces_and_torques_at_pos = hooked
+        self._external_force_hooked = True
+
     def apply_action(
         self,
         drone_action: torch.Tensor,
@@ -560,6 +585,8 @@ class AerialManipulatorBase:
         (controller output, not raw policy actions -- see
         ``controllers.composite_controller.AerialManipulatorController``, which is
         what turns raw actions into ``arm_joint_targets``/``gripper_joint_targets``)."""
+        if self.external_force is not None and not self._external_force_hooked:
+            self._hook_external_force()
         throttle = self.drone.apply_action(drone_action)
         count = self.drone._view.count
         if arm_joint_targets is not None and self.arm_joint_indices is not None:

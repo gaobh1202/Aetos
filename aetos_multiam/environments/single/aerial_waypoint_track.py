@@ -11,7 +11,16 @@ Stage 1 of plan.md. One ``iris650_soarm100`` per env:
   speed, played back and forth), ``random`` wanders between random poses, ``static`` holds one;
 * the arm's dynamics are NOT masked (``arm_dynamics_residual: 1.0``): every reaction force and
   torque of the arm reaches the airframe;
-* a payload: a downward force at the gripper switched on at a random time (grasping something).
+* a payload: a downward force at the gripper switched on at a random time (grasping something);
+* a push: a force in a random direction at the gripper for a while (contact with something);
+* a tether: for a while the gripper is tied by a spring and damper to a point near where it was when the tether
+  came on (holding something another robot also holds). Such an episode is a hover, or -- with probability
+  ``task.tether_carry_prob`` -- keeps its waypoint route and the anchor travels along the same route, a little
+  behind (``task.tether_lag_s``): carrying the object together with a partner whose tracking is not perfect.
+
+None of the three is shown to the policy. A policy trained with a latent context
+(scripts/train_aerial_waypoint_wm.py --latent) infers them from the drone's own recent motion: see
+``context_features`` below.
 
 The policy sees what the arm is about to do: besides the arm's joint positions, the observation
 carries the arm's joint targets now and at ``ARM_LOOKAHEAD`` steps ahead -- the action chunk an
@@ -116,11 +125,77 @@ def tracking_reward(s, action, prev_action, exo0, ref_yaw, w: dict) -> torch.Ten
             - w.get("action_rate", 0.02) * (action - prev_action).square().sum(-1))
 
 
+# -- latent context: what the last HIST control steps say about forces the policy is not shown -------------------
+HIST = 16          # control steps of history (0.26 s at 62.5 Hz)
+HIST_F = 17        # features per step
+OBS_DIM = 78       # policy_obs for a 6-joint arm
+
+
+def make_encoder(z_dim: int, hidden: int = 256) -> torch.nn.Module:
+    nn = torch.nn
+    return nn.Sequential(nn.Linear(HIST * HIST_F, hidden), nn.LayerNorm(hidden), nn.SiLU(), nn.Linear(hidden, hidden), nn.SiLU(),
+                         nn.Linear(hidden, z_dim), nn.Tanh())
+
+
+def context_features(Sh, Ah, Vh, s) -> torch.Tensor:
+    """The encoder's input. Sh (..., HIST, STATE_DIM) and Ah (..., HIST, 4): the states the last HIST actions
+    were taken in and those actions, oldest first; Vh (..., HIST): 1 where that step belongs to this episode;
+    s (..., STATE_DIM): the state now. Only the drone's own motion is used, in body frames, so the context does
+    not depend on where the drone is or which way it faces: where it was relative to now, which way was down,
+    its velocity and body rate, and what it commanded."""
+    R = s[..., S_ROT].reshape(*s.shape[:-1], 1, 3, 3)
+    Rh = Sh[..., S_ROT].reshape(*Sh.shape[:-1], 3, 3)
+    rel = (R.transpose(-1, -2) @ (Sh[..., S_POS] - s[..., None, S_POS]).unsqueeze(-1)).squeeze(-1)
+    vb = (Rh.transpose(-1, -2) @ Sh[..., S_VEL].unsqueeze(-1)).squeeze(-1)
+    f = torch.cat([rel / 0.1, Rh[..., 2, :], vb / 2, Sh[..., S_RATE] / 2, Ah, torch.ones_like(Vh).unsqueeze(-1)], -1)
+    return (f * Vh.unsqueeze(-1)).flatten(-2)
+
+
+class FlightPolicy:
+    """A trained actor as the executors use it: actor.pt, and encoder.pt next to it if it was trained with a
+    latent context (its first layer is then wider than the observation). Keeps the history it needs."""
+
+    def __init__(self, actor_path, device, arm_obs: str = "none"):
+        import pathlib
+
+        nn = torch.nn
+        sd = torch.load(actor_path, map_location=device)
+        self.z_dim = sd["0.weight"].shape[1] - OBS_DIM
+        self.actor = nn.Sequential(nn.Linear(OBS_DIM + self.z_dim, 256), nn.LayerNorm(256), nn.ReLU(), nn.Linear(256, 256), nn.ReLU(),
+                                   nn.Linear(256, 8)).to(device)
+        self.actor.load_state_dict(sd)
+        self.enc, self.arm_obs, self.h = None, arm_obs, None
+        if self.z_dim:
+            self.enc = make_encoder(self.z_dim).to(device)
+            self.enc.load_state_dict(torch.load(pathlib.Path(actor_path).with_name("encoder.pt"), map_location=device))
+
+    def reset(self, env_ids=None):
+        if self.h is not None:
+            self.h[2][slice(None) if env_ids is None else env_ids] = 0.0
+
+    @torch.no_grad()
+    def act(self, s, last_action, exo, ref_yaw, obs=None) -> torch.Tensor:
+        """Action (N, 4) at state s (N, STATE_DIM); `obs` if the caller already has policy_obs."""
+        obs = policy_obs(s, last_action, exo, ref_yaw, self.arm_obs) if obs is None else obs
+        if self.enc is None:
+            return torch.tanh(self.actor(obs)[..., :4])
+        if self.h is None:
+            n = s.shape[0]
+            self.h = [torch.zeros(n, HIST, STATE_DIM, device=s.device), torch.zeros(n, HIST, 4, device=s.device),
+                      torch.zeros(n, HIST, device=s.device)]
+        Sh, Ah, Vh = self.h
+        a = torch.tanh(self.actor(torch.cat([obs, self.enc(context_features(Sh, Ah, Vh, s))], -1))[..., :4])
+        self.h = [torch.cat([Sh[:, 1:], s.unsqueeze(1)], 1), torch.cat([Ah[:, 1:], a.unsqueeze(1)], 1),
+                  torch.cat([Vh[:, 1:], torch.ones_like(Vh[:, :1])], 1)]
+        return a
+
+
 class AerialWaypointTrack(CollaborativeAerialEnv):
     def __init__(self, cfg, headless):
         t = cfg.task
         if t.get("drone_action", "rotor") != "ctbr" or len(t.aerial_manipulators) != 1:
             raise ValueError("AerialWaypointTrack needs task.drone_action=ctbr and exactly one aerial manipulator.")
+        self.n_arm = 6  # joints the arm motion drives (the state layout S_JP, S_JV, X_ARM assumes 6)
         self.arm_residual = float(t.get("arm_dynamics_residual", 1.0))
         self.arm_obs = str(t.get("arm_obs", "preview"))
         assert self.arm_obs in ("preview", "state", "none"), self.arm_obs
@@ -130,6 +205,18 @@ class AerialWaypointTrack(CollaborativeAerialEnv):
         self.arm_random_interval = tuple(t.arm_motion.get("random_interval_s", (0.4, 2.0)))
         self.payload_max = float(t.get("payload_max_n", 0.0))
         self.payload_prob = float(t.get("payload_prob", 0.5))
+        self.push_max = float(t.get("push_max_n", 0.0))               # force in a random direction at the gripper
+        self.push_prob = float(t.get("push_prob", 0.5))
+        self.push_s = tuple(t.get("push_s", (0.3, 3.0)))              # how long it lasts
+        self.tether_prob = float(t.get("tether_prob", 0.0))           # episodes with a tether (they hover)
+        self.tether_k = tuple(t.get("tether_k_n_per_m", (50.0, 800.0)))
+        self.tether_c = tuple(t.get("tether_c_n_s_per_m", (2.0, 20.0)))
+        self.tether_s = tuple(t.get("tether_s", (0.3, 3.0)))
+        self.tether_offset = float(t.get("tether_offset_m", 0.02))    # the anchor is this far (per axis) from the gripper
+        self.tether_max = float(t.get("tether_max_n", 25.0))          # what a friction grasp can pass on
+        self.tether_carry_prob = float(t.get("tether_carry_prob", 0.0))  # tethered episodes that fly their route (a carry)
+        self.tether_lag_s = tuple(t.get("tether_lag_s", (0.0, 0.3)))  # how far behind the reference the anchor travels
+        self.wrench_on = self.payload_max > 0.0 or self.push_max > 0.0 or self.tether_prob > 0.0
         self.route = dict(t.route)
         self.reset_pos_noise = float(t.get("reset_pos_noise_m", 0.05))
         self.reset_rot_noise = math.radians(float(t.get("reset_rot_noise_deg", 5.0)))
@@ -171,8 +258,15 @@ class AerialWaypointTrack(CollaborativeAerialEnv):
         N, dev = self.num_envs, self.device
         am = self.aerial_manipulators[0]
         self.am, view = am, am.drone._view
-        self.arm_idx = am.teleop_joint_indices
-        self.n_arm = len(self.arm_idx)
+        # The joints the arm motion drives: the first n_arm teleop joints. iris650_soarm100: five arm joints + jaw.
+        # amov950_airbot_bottom: its six arm joints; the two fingers (60 g each, 4 cm of travel) stay as they are.
+        self.arm_idx = am.teleop_joint_indices[: self.n_arm]
+        # A robot with fewer driven joints than the state layout has columns (hummingbird340_2dof_gripper: two arm
+        # joints + three fingers): the spare columns repeat the last joint, target and reading alike.
+        self.n_real = len(self.arm_idx)
+        if self.n_real < self.n_arm:
+            self.arm_idx = torch.cat([self.arm_idx, self.arm_idx[-1:].repeat(self.n_arm - self.n_real)])
+        self._bank = self._bank[..., : self.n_arm]  # a bank may carry a gripper column after the arm's
         if self.arm_residual < 1.0:
             freeze_arm_dynamics(am, residual=self.arm_residual)
         # shoulder_pan's and the jaw's authored drives are tuned for a table-mounted arm (see AerialTransportTrack).
@@ -180,8 +274,14 @@ class AerialWaypointTrack(CollaborativeAerialEnv):
         if pan:
             view.set_gains(kps=torch.full((N, 1), float(pan[0]), device=dev), kds=torch.full((N, 1), float(pan[1]), device=dev),
                            joint_indices=self.arm_idx[0:1])
-        view.set_gains(kps=torch.full((N, 1), 10.0, device=dev), kds=torch.full((N, 1), 0.5, device=dev),
-                       joint_indices=self.arm_idx[5:6])
+        gains = self.cfg.task.get("arm_gains", None)  # [kp per driven joint, kd per driven joint] replacing the USD's
+        if gains:
+            kp, kd = (torch.tensor([[float(v) for v in g]], device=dev).repeat(N, 1) for g in gains)
+            view.set_gains(kps=kp, kds=kd, joint_indices=self.arm_idx)
+        jaw = self.cfg.task.get("jaw_gains", (10.0, 0.5))  # SO101: the authored jaw drive cannot hold anything
+        if jaw:
+            view.set_gains(kps=torch.full((N, 1), float(jaw[0]), device=dev), kds=torch.full((N, 1), float(jaw[1]), device=dev),
+                           joint_indices=self.arm_idx[5:6])
         lim = view.get_dof_limits().reshape(-1, view.num_dof, 2)[0][self.arm_idx.to(view.get_dof_limits().device)].to(dev)
         self._bank, self._bank_len = self._bank.to(dev), self._bank_len.to(dev)
         # Random arm poses stay inside what the demos visited: joint limits alone would let the arm reach the rotors.
@@ -199,30 +299,71 @@ class AerialWaypointTrack(CollaborativeAerialEnv):
         self.load_n = torch.zeros(N, device=dev)       # payload force, N
         self.load_on = torch.zeros(N, dtype=torch.long, device=dev)  # control step it switches on
         self._load = torch.zeros(N, 3, device=dev)
+        self.push = torch.zeros(N, 3, device=dev)      # push force, N, world
+        self.push_on = torch.zeros(N, dtype=torch.long, device=dev)
+        self.push_off = torch.zeros(N, dtype=torch.long, device=dev)
+        self.teth_k = torch.zeros(N, device=dev)       # 0 = no tether this episode
+        self.teth_c = torch.zeros(N, device=dev)
+        self.teth_on = torch.zeros(N, dtype=torch.long, device=dev)
+        self.teth_off = torch.zeros(N, dtype=torch.long, device=dev)
+        self.teth_offset = torch.zeros(N, 3, device=dev)
+        self.teth_anchor = torch.zeros(N, 3, device=dev)
+        self.teth_set = torch.zeros(N, dtype=torch.bool, device=dev)
+        self.teth_carry = torch.zeros(N, dtype=torch.bool, device=dev)  # the anchor follows the route
+        self.teth_lag = torch.zeros(N, dtype=torch.long, device=dev)    # control steps the anchor is behind
+        self.teth_ref0 = torch.zeros(N, 3, device=dev)                  # the (lagged) reference when the tether came on
+        self._grip_prev = torch.zeros(N, 3, device=dev)
+        self._grip_prev_ok = torch.zeros(N, dtype=torch.bool, device=dev)
+        self.tether_force = torch.zeros(N, 3, device=dev)  # as last applied, for logs
         self.last_action = torch.zeros(N, 1, 4, device=dev)
         self.prev_action = torch.zeros_like(self.last_action)
 
         self.lee = None
+        # The state has four throttle columns. An airframe with more rotors flown through its 4-DOF mixer
+        # (ambench_750, six) has its throttles written in an orthonormal basis of that mixer's column space.
+        self.thr_basis = None
+        if am.drone.throttle.shape[-1] != 4:
+            self.thr_basis = torch.linalg.qr(self.rate_controllers[0].mixer)[0]  # (rotors, 4)
         self.total_mass = float(am.drone.params["mass"])
         self.hover_frac = self.total_mass * G / self.rate_controllers[0].max_total_thrust
 
         # The payload enters through the one force write apply_action makes (a second call would replace it).
         orig = am.drone.base_link.apply_forces_and_torques_at_pos
-        L, g = view.num_bodies, list(view.body_names).index("gripper")
+        L, g = view.num_bodies, list(view.body_names).index(str(self.cfg.task.get("payload_body", "gripper")))
         com_g = view.get_body_coms()[0].reshape(-1, L, 3)[:, g].to(dev)
-        grasp_local = torch.tensor([GRASP_LOCAL], device=dev).expand(N, 3)
+        grasp_local = torch.tensor([list(self.cfg.task.get("payload_point", GRASP_LOCAL))], device=dev).expand(N, 3)
         rows = torch.arange(N, device=dev) * L
 
         def patched(forces=None, torques=None, positions=None, is_global=True):
-            if forces is None or self.payload_max <= 0.0:
+            if forces is None or not self.wrench_on:
                 return orig(forces, torques, positions, is_global=is_global)
             lt = view._physics_view.get_link_transforms().reshape(-1, L, 7)[:, g]
             q = torch.cat([lt[:, 6:7], lt[:, 3:6]], -1)  # PhysX xyzw -> wxyz
             arm = quat_rotate(q, grasp_local) - quat_rotate(q, com_g)  # link CoM -> gripper centre, world
+            load = self._load
+            if self.tether_prob > 0.0:  # every physics step: a spring this stiff is not a constant over a control step
+                grip = lt[:, :3] + quat_rotate(q, grasp_local)
+                active = (self.teth_k > 0) & (self.progress_buf >= self.teth_on) & (self.progress_buf < self.teth_off)
+                new = active & ~self.teth_set
+                # where the partner is on the shared route: this env's own reference, teth_lag steps ago
+                ids = torch.arange(N, device=dev)
+                t_lag = (self.progress_buf.long() - self.teth_lag).clamp(0, self.T - 1)
+                carry = self.teth_carry.unsqueeze(-1)
+                ref_lag, ref_lag_vel = self.ref_pos[ids, t_lag], self.ref_vel[ids, t_lag] * carry
+                self.teth_anchor[new] = grip[new] + self.teth_offset[new]
+                self.teth_ref0[new] = ref_lag[new]
+                self.teth_set |= new
+                anchor = self.teth_anchor + (ref_lag - self.teth_ref0) * carry
+                vel = torch.where(self._grip_prev_ok.unsqueeze(-1), (grip - self._grip_prev) / self.dt, torch.zeros_like(grip))
+                ft = -self.teth_k.unsqueeze(-1) * (grip - anchor) - self.teth_c.unsqueeze(-1) * (vel - ref_lag_vel)
+                ft = ft * (self.tether_max / ft.norm(dim=-1, keepdim=True).clamp_min(self.tether_max)) * active.unsqueeze(-1)
+                self._grip_prev, self._grip_prev_ok[:] = grip.clone(), True
+                self.tether_force = ft
+                load = load + ft
             f = torch.zeros(N * L, 3, device=dev)
             tq = torch.zeros_like(f)
             f[rows], tq[rows] = forces.reshape(N, 3), torques.reshape(N, 3)  # root link is body 0
-            f[rows + g], tq[rows + g] = self._load, torch.cross(arm, self._load, dim=-1)
+            f[rows + g], tq[rows + g] = load, torch.cross(arm, load, dim=-1)
             view._physics_view.apply_forces_and_torques_at_position(
                 force_data=f, torque_data=tq, position_data=None, indices=torch.arange(N, device=dev), is_global=True)
 
@@ -232,7 +373,7 @@ class AerialWaypointTrack(CollaborativeAerialEnv):
         return 9 + 3 + 3 + 3 * len(LOOKAHEAD) + 3 + 2 + 4 + self.n_arm * (3 + len(ARM_LOOKAHEAD))
 
     def _setup_observables(self) -> None:
-        self.n_arm = 6  # so_arm100: 5 arm joints + jaw (checked against the live view in _setup_references)
+        self.n_arm = 6  # so_arm100: 5 arm joints + jaw; airbot: 6 arm joints (the state layout S_JP.. assumes 6)
         self.obs_dim = self._obs_dim()
         stats = ("return", "episode_len", "pos_error", "yaw_error_deg", "tilt_deg", "ref_progress", "terminated_early")
         self.observation_spec = Composite({
@@ -321,6 +462,8 @@ class AerialWaypointTrack(CollaborativeAerialEnv):
 
         static = knots[:, :1].expand(-1, T, -1)
         seq = torch.where((mode == 0).reshape(n, 1, 1), dataset, torch.where((mode == 1).reshape(n, 1, 1), random, static))
+        if self.n_real < self.n_arm:
+            seq = torch.cat([seq[..., : self.n_real], seq[..., self.n_real - 1: self.n_real].expand(-1, -1, self.n_arm - self.n_real)], -1)
         return seq, mode
 
     def _at(self, x: torch.Tensor, offset: int = 0, env_ids=None) -> torch.Tensor:
@@ -348,6 +491,38 @@ class AerialWaypointTrack(CollaborativeAerialEnv):
         has = torch.rand(n, device=dev) < self.payload_prob
         self.load_n[env_ids] = torch.rand(n, device=dev) * self.payload_max * has
         self.load_on[env_ids] = (torch.rand(n, device=dev) * self.max_episode_length).long()
+        L = self.max_episode_length
+
+        def seconds(lo_hi):
+            return ((lo_hi[0] + (lo_hi[1] - lo_hi[0]) * torch.rand(n, device=dev)) / self.ctrl_dt).long()
+
+        d = torch.nn.functional.normalize(torch.randn(n, 3, device=dev), dim=-1)
+        has = torch.rand(n, device=dev) < (self.push_prob if self.push_max > 0 else 0.0)
+        self.push[env_ids] = d * (torch.rand(n, 1, device=dev) * self.push_max * has.unsqueeze(-1))
+        self.push_on[env_ids] = (torch.rand(n, device=dev) * L).long()
+        self.push_off[env_ids] = self.push_on[env_ids] + seconds(self.push_s)
+        tied = torch.rand(n, device=dev) < self.tether_prob
+        k_lo, k_hi = self.tether_k
+        c_lo, c_hi = self.tether_c
+        dur = seconds(self.tether_s)
+        self.teth_k[env_ids] = (k_lo + (k_hi - k_lo) * torch.rand(n, device=dev)) * tied
+        self.teth_c[env_ids] = c_lo + (c_hi - c_lo) * torch.rand(n, device=dev)
+        self.teth_on[env_ids] = (torch.rand(n, device=dev) * 0.8 * L).long()
+        self.teth_off[env_ids] = self.teth_on[env_ids] + dur
+        self.teth_offset[env_ids] = (torch.rand(n, 3, device=dev) * 2 - 1) * self.tether_offset
+        self.teth_set[env_ids] = False
+        self._grip_prev_ok[env_ids] = False
+        # tied to what another robot holds: the drone hovers, and what it is handed arrives while the tether
+        # holds, or just as it lets go
+        ti = env_ids[tied]
+        # ... or carries it with that robot: the route stays, and the anchor travels along it (see the tether above)
+        carry = tied & (torch.rand(n, device=dev) < self.tether_carry_prob)
+        self.teth_carry[env_ids] = carry
+        self.teth_lag[env_ids] = seconds(self.tether_lag_s)
+        hi = env_ids[tied & ~carry]
+        self.ref_pos[hi] = self.ref_pos[hi, :1]
+        self.ref_vel[hi] = 0.0
+        self.load_on[ti] = self.teth_on[ti] + (torch.rand(len(ti), device=dev) * dur[tied]).long()
 
         d = self.am.drone
         d._reset_idx(env_ids, train=True)
@@ -379,7 +554,8 @@ class AerialWaypointTrack(CollaborativeAerialEnv):
             self.prev_action = self.last_action.clone()
             self.last_action = action.clone()
             self.am.drone._view.set_joint_position_targets(self._at(self.arm_seq).unsqueeze(1), joint_indices=self.arm_idx)
-            self._load[:, 2] = -self.load_n * (self.progress_buf >= self.load_on)
+            self._load = self.push * ((self.progress_buf >= self.push_on) & (self.progress_buf < self.push_off)).unsqueeze(-1)
+            self._load[:, 2] -= self.load_n * (self.progress_buf >= self.load_on)
         rate_sp, thrust = denormalize_ctbr(action[:, 0])
         state = self.am.drone.get_state()[:, 0, :13]
         self.am.apply_action(self.rate_controllers[0](state, rate_sp, thrust).unsqueeze(1))
@@ -392,7 +568,7 @@ class AerialWaypointTrack(CollaborativeAerialEnv):
         It knows the vehicle's total mass but nothing about where the arm is or what it carries."""
         if self.lee is None:
             from aetos_multiam.controllers import make_position_controller
-            self.lee = make_position_controller(self.am.drone, G).to(self.device)
+            self.lee = make_position_controller(self.am.drone, G, mode="lee").to(self.device)  # CTBR is the 4-DOF interface
         state = self.am.drone.get_state()[:, 0, :13]  # positions are already relative to each env's origin
         rate_sp, thrust = ctbr_from_lee(self.lee, state, self._at(self.ref_pos), self._at(self.ref_vel),
                                         self.ref_yaw.unsqueeze(-1), self.rate_controllers[0].max_total_thrust)
@@ -407,8 +583,9 @@ class AerialWaypointTrack(CollaborativeAerialEnv):
         rot = state[:, 3:7]
         jp = d._view.get_joint_positions()[:, 0][:, self.arm_idx]
         jv = d._view.get_joint_velocities()[:, 0][:, self.arm_idx]
+        thr = d.throttle[:, 0] if self.thr_basis is None else d.throttle[:, 0] @ self.thr_basis
         return torch.cat([state[:, :3], quaternion_to_rotation_matrix(rot).reshape(-1, 9), state[:, 7:10],
-                          quat_rotate_inverse(rot, state[:, 10:13]), jp, jv, d.throttle[:, 0],
+                          quat_rotate_inverse(rot, state[:, 10:13]), jp, jv, thr,
                           self.rate_controllers[0].integral], -1)
 
     def wm_exo(self, steps: int) -> torch.Tensor:

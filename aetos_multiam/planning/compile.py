@@ -1,16 +1,20 @@
 """Plan -> execution program: named sites become poses, subtasks become reference segments for the drone policy.
 
 The planner decides the structure; the numbers come from here. In particular a handle's ``grasp_base`` is the
-nominal base pose of the arm policy's training distribution (``so101_feasible_bases.npz``:
-``drone_in_handle_nominal``), i.e. where the grasp skill succeeds most often.
+nominal base pose of the arm policy's training distribution (``<arm>_feasible_bases.npz``:
+``drone_in_handle_nominal``), i.e. where the grasp skill succeeds most often. It depends on the robot: each
+entry of ``scene["robots"]`` names its ``preset`` (absent: iris650_soarm100).
 """
 import math
 from typing import Dict, List
 
 import numpy as np
 
-#: Drone base relative to a handle for the grasp skill: this far outward of the bar, this far above it.
-GRASP_BASE_OUT_M, GRASP_BASE_UP_M = 0.242, 0.326
+#: Drone base relative to a handle for the grasp skill, per robot preset: this far outward of the bar, this far
+#: above it (so101_feasible_bases.npz / airbot_feasible_bases.npz: drone_in_handle_nominal).
+GRASP_BASE = {"iris650_soarm100": (0.242, 0.326), "amov950_airbot_bottom": (0.45, 0.60)}
+DEFAULT_PRESET = "iris650_soarm100"
+GRASP_BASE_OUT_M, GRASP_BASE_UP_M = GRASP_BASE[DEFAULT_PRESET]
 #: Stand-off used to approach / leave a handle: further out and higher than the grasp base.
 STANDOFF_OUT_M, STANDOFF_UP_M = 0.35, 0.15
 LIFT_M = 0.25
@@ -45,16 +49,17 @@ class _World:
                 self.part[p["name"]] = dict(obj=o["name"], local=_rz(-base["yaw"], np.array(p["position"], float) - base["pos"]),
                                             out_local=_rz(-base["yaw"], np.array(p["outward"], float)))
         self.home = {r["name"]: (np.array(r["position"], float), math.radians(r["yaw_deg"])) for r in scene["robots"]}
+        self.grasp_base = {r["name"]: GRASP_BASE[r.get("preset", DEFAULT_PRESET)] for r in scene["robots"]}
 
     def handle(self, name: str, obj_pose=None):
         p = self.part[name]
         o = obj_pose or self.obj[p["obj"]]
         return o["pos"] + _rz(o["yaw"], p["local"]), _rz(o["yaw"], p["out_local"])
 
-    def base_at_handle(self, name: str, standoff: bool, obj_pose=None):
+    def base_at_handle(self, robot: str, name: str, standoff: bool, obj_pose=None):
         pos, out = self.handle(name, obj_pose)
-        d = GRASP_BASE_OUT_M + (STANDOFF_OUT_M if standoff else 0.0)
-        up = GRASP_BASE_UP_M + (STANDOFF_UP_M if standoff else 0.0)
+        d = self.grasp_base[robot][0] + (STANDOFF_OUT_M if standoff else 0.0)
+        up = self.grasp_base[robot][1] + (STANDOFF_UP_M if standoff else 0.0)
         return pos + out * d + np.array([0, 0, up]), math.atan2(-out[1], -out[0])  # facing the handle
 
 
@@ -89,12 +94,12 @@ def compile_plan(plan: dict, scene: dict) -> dict:
                                 yaw=cur["yaw"] + _wrap(t["yaw"] - cur["yaw"]))
                 carried_goal[g] = dict(obj=oname, start=dict(pos=cur["pos"].copy(), yaw=cur["yaw"]), goal=goal)
             cg = carried_goal[g]
-            p1, y1 = w.base_at_handle(s["arm_object"], False, cg["goal"])
+            p1, y1 = w.base_at_handle(rb, s["arm_object"], False, cg["goal"])
             obj_from, obj_to = cg["start"], cg["goal"]
         elif site == "home":
             p1, y1 = w.home[rb]
         else:
-            p1, y1 = w.base_at_handle(ref, standoff=site != "grasp_base")
+            p1, y1 = w.base_at_handle(rb, ref, standoff=site != "grasp_base")
         y1 = y0 + _wrap(y1 - y0)
         if s["drone_skill"] == "hover":
             dur = {"grasped": GRASP_S, "released": RELEASE_S}.get(s["done_when"], SETTLE_S)
@@ -134,6 +139,7 @@ def compile_plan(plan: dict, scene: dict) -> dict:
     return dict(robots=sorted(w.home), subtasks=[prog[s["id"]] for s in plan["subtasks"]],
                 duration_s=max((e["t_end"] for e in prog.values()), default=0.0),
                 home={r: dict(pos=w.home[r][0].tolist(), yaw=w.home[r][1]) for r in w.home},
+                grasp_base={r: list(w.grasp_base[r]) for r in w.home},
                 handles={n: dict(obj=p["obj"], local=p["local"].tolist(), out_local=p["out_local"].tolist())
                          for n, p in w.part.items()})
 
@@ -148,7 +154,8 @@ def segment_ref(program: dict, e: dict, tau: float):
         pos = np.array(c["obj_start_pos"]) + u * (np.array(c["obj_goal_pos"]) - np.array(c["obj_start_pos"]))
         yaw = c["obj_start_yaw"] + u * (c["obj_goal_yaw"] - c["obj_start_yaw"])
         out = _rz(yaw, h["out_local"])
-        p = pos + _rz(yaw, h["local"]) + out * GRASP_BASE_OUT_M + np.array([0, 0, GRASP_BASE_UP_M])
+        base_out, base_up = program.get("grasp_base", {}).get(e["robot"], (GRASP_BASE_OUT_M, GRASP_BASE_UP_M))
+        p = pos + _rz(yaw, h["local"]) + out * base_out + np.array([0, 0, base_up])
         return p, d["start_yaw"] + _wrap(math.atan2(-out[1], -out[0]) - d["start_yaw"])
     return (np.array(d["start_pos"]) + u * (np.array(d["goal_pos"]) - np.array(d["start_pos"])),
             d["start_yaw"] + u * (d["goal_yaw"] - d["start_yaw"]))

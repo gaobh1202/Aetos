@@ -3,7 +3,8 @@
     conda activate lerobot
     python scripts/export_arm_grasp_lerobot.py --episodes outputs/arm_grasp_demos --out outputs/lerobot/so101_handle_grasp
 
-State = the six joint angles (five arm joints + jaw; with --base-state also the drone base's tilt,
+State = the joint angles (SO101: five arm joints + jaw; AIRBOT: six arm joints + the fingers' mean
+opening; with --base-state also the drone base's tilt,
 body velocity and yaw rate), action = the expert's clean joint targets,
 two camera streams stored as video.
 
@@ -53,7 +54,9 @@ features = {
        for c in cams},
 }
 ds = LeRobotDataset.create(repo_id=args.repo_id, fps=int(round(float(first["fps"]))), features=features,
-                           root=args.out, robot_type="so101_follower", use_videos=True)
+                           root=args.out, use_videos=True,
+                           # episodes recorded before --robot existed are the SO101's
+                           robot_type=str(first["robot"]) if "robot" in first.files else "so101_follower")
 frames = 0
 for f in files:
     z = np.load(f)

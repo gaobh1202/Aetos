@@ -1,0 +1,23 @@
+# AerialTransport with two amov950_airbot_bottom (950 mm AMOV drone + AIRBOT Play arm) instead of two
+# iris650_soarm100: same scene and flow, see AerialTransport.yaml.
+name: AerialTransport
+
+defaults:
+  - /base/env_base@_here_
+  - /base/sim_base@_here_
+
+env:
+  # Each env is a whole 18 x 20 m warehouse bay, so they have to be spaced
+  # further apart than the usual bare-ground tasks.
+  num_envs: 1
+  env_spacing: 24
+  max_episode_length: 500
+
+# Identical on purpose: a two-point lift only makes sense when both ends
+# behave the same. Order matters -- agent 0 gets the -x zone and the -x handle.
+aerial_manipulators:
+  - preset: amov950_airbot_bottom
+  - preset: amov950_airbot_bottom
+
+time_encoding: true
+goal_radius: 0.5

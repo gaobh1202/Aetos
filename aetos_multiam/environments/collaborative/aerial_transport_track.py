@@ -304,6 +304,7 @@ class AerialTransportTrack(AerialTransport):
             v = torch.zeros(self.num_envs, 6, device=self.device)
             v[:, :3] = (self._ref("box_pos", 1) - self._ref("box_pos")) / (self.dt * self.substeps)
             self.box_view.set_velocities(v)
+        self._update_interaction()
         for i, am in enumerate(self.aerial_manipulators):
             rate_sp, thrust = denormalize_ctbr(action[:, i])
             state = am.drone.get_state()[:, 0, :13]

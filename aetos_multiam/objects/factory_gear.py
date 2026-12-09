@@ -112,6 +112,15 @@ class FactoryGear(AetosObject):
     #: the 85 mm finger length.
     grab_post_diameter_m = 0.030
     grab_post_length_m = 0.080
+    #: "post": that cylinder, upright. "arch": a level bar of the same thickness along the body's x axis, centred
+    #: on the gear's axis and carried by a thin leg at each end -- a handle a jaw with narrow finger tips can hold:
+    #: it closes across the bar from above and its tip goes under it, between the legs, as it goes under the
+    #: hammer's handle (an upright round post it only touches at two points and pushes out; see
+    #: scripts/assembly_skill_robots.py). Sizes are absolute, as the post's.
+    grab_handle = "post"
+    arch_leg_height_m = 0.045
+    arch_leg_diameter_m = 0.012
+    arch_length_m = 0.100
 
     def spawn(self, template_env_ns: str) -> str:
         prim_path = super().spawn(template_env_ns)
@@ -133,6 +142,20 @@ class FactoryGear(AetosObject):
         # are divided by the spawn scale, which lives on the wrapper prim
         # above and would otherwise scale the post along with the gear.
         s = self.scale
+        if self.grab_handle == "arch":
+            leg_h, r, half = self.arch_leg_height_m / s, (self.grab_post_diameter_m / 2.0) / s, (self.arch_length_m / 2.0) / s
+            leg_r = (self.arch_leg_diameter_m / 2.0) / s
+            parts = [prim_utils.create_prim(
+                f"{body_path}/grab_bar", "Cylinder", translation=(SHAFT_X[self.size], 0.0, GEAR_TOP_Z + leg_h + r),
+                attributes={"radius": r, "height": 2 * half, "axis": "X"})]
+            for tag, side in (("a", -1.0), ("b", 1.0)):  # the legs reach up into the bar
+                parts.append(prim_utils.create_prim(
+                    f"{body_path}/grab_leg_{tag}", "Cylinder", translation=(SHAFT_X[self.size] + side * (half - leg_r), 0.0, GEAR_TOP_Z + (leg_h + r) / 2.0),
+                    attributes={"radius": leg_r, "height": leg_h + r}))
+            for prim in parts:
+                UsdPhysics.CollisionAPI.Apply(prim)
+                UsdGeom.Gprim(prim).CreateDisplayColorAttr([Gf.Vec3f(0.85, 0.35, 0.12)])
+            return
         radius = (self.grab_post_diameter_m / 2.0) / s
         height = self.grab_post_length_m / s
         post = prim_utils.create_prim(

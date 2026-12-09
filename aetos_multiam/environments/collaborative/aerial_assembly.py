@@ -26,9 +26,10 @@ standing on each gear's axis (``objects/factory_gear.py``), 30 mm across
 whatever the gear does, which the SO-ARM jaw reaches at about +6.5 deg of its
 110 deg travel (``debug/measure_gripper_range.py``).
 
-No grasp controller and no insertion reward yet -- this still inherits
-``CollaborativeAerialEnv``'s placeholder (hold position near a per-agent
-goal), with the goals moved to sit above each agent's own shaft.
+The scripted expert in ``scripts/collect_aerial_assembly_demo.py`` performs
+pickup, carry, free/compliant insertion and release. Success checks the actual free
+gear poses and speeds. Dense RL reward shaping still inherits the generic
+per-agent goal reward; it is separate from the demonstration protocol.
 
 The gear colliders are SDF, which needs the GPU PhysX pipeline;
 ``cfg/base/sim_base.yaml`` already asks for it. See
@@ -113,6 +114,11 @@ class AerialAssembly(CollaborativeAerialEnv):
             gear.spawn(ns)
             self.gears.append(gear)
 
+        from aetos_multiam.tasks.scene_geometry import filter_payload_arm_contacts
+        filter_payload_arm_contacts(self, self.gears)
+        from .aerial_transport import AerialTransport
+        AerialTransport._finger_pad_friction(self)  # amov950_airbot fingers only; no-op for other robots
+
         # Nothing here is shared between envs -- it all gets cloned.
         return []
 
@@ -141,6 +147,12 @@ class AerialAssembly(CollaborativeAerialEnv):
         self.gear_base.initialize(f"{self.env_ns}/env_.*/gear_base")
         for i, gear in enumerate(self.gears):
             gear.initialize(f"{self.env_ns}/env_.*/{gear.name}")
+        from aetos_multiam.tasks.scene_reset import RigidObjectReset
+        self._reset_objects=RigidObjectReset([gear._view for gear in self.gears])
+
+    def _reset_idx(self,env_ids):
+        super()._reset_idx(env_ids)
+        self._reset_objects(env_ids)
 
     # -- task ----------------------------------------------------------------
 
@@ -149,3 +161,18 @@ class AerialAssembly(CollaborativeAerialEnv):
         lower its gear onto the base."""
         sx, sy = self.gear_base.shaft_world_xy(AGENT_GEARS[index])
         return (sx, sy, PILLAR_HEIGHT_M + 0.55)
+
+    def _check_success(self):
+        """Both free gears seated and settled, rather than drones near goals."""
+        import torch
+        from aetos_multiam.tasks.manipulation_criteria import gear_metrics
+        bp, bq = self.gear_base.get_world_pose()
+        bp, bq = bp.reshape(-1, 3).cpu().numpy(), bq.reshape(-1, 4).cpu().numpy()
+        success = np.ones(self.num_envs, dtype=bool)
+        for gear in self.gears:
+            p, q = gear.get_world_pose()
+            v = gear._view.get_velocities().reshape(-1, 6).cpu().numpy()
+            p, q = p.reshape(-1, 3).cpu().numpy(), q.reshape(-1, 4).cpu().numpy()
+            success &= [gear_metrics(p[i], q[i], bp[i], bq[i], gear.mesh_offset,
+                                     self.gear_scale, v[i])['success'] for i in range(self.num_envs)]
+        return torch.as_tensor(success, device=self.device).reshape(-1, 1)

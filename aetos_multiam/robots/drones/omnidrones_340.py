@@ -40,7 +40,20 @@ class _Hummingbird340(_Hummingbird):
     """``Hummingbird`` with its rotor wrench applied to ``base_link``."""
 
     def initialize(self, prim_paths_expr: str = None, track_contact_forces: bool = False):
-        super().initialize(prim_paths_expr=prim_paths_expr, track_contact_forces=track_contact_forces)
+        # MultirotorBase opens RigidPrimViews on base_link and the rotors with reset_xform_properties and
+        # prepare_contact_sensors on, which re-author every body's xform ops and apply PhysxContactReportAPI to
+        # it. On a cloned env, after the simulation has started, that resyncs the prim: PhysX drops its collider
+        # ("was deleted while being used by a shape"), the simulation view is invalidated, and with more than one
+        # env the robot cannot be initialized. The ops are already in the form the views need and nothing reads
+        # contact forces from these views, so the views are told to author neither.
+        import omni_drones.robots.drone.multirotor as _mr
+
+        view_cls = _mr.RigidPrimView
+        _mr.RigidPrimView = lambda *a, **k: view_cls(*a, **{"reset_xform_properties": False, "prepare_contact_sensors": bool(k.get("track_contact_forces", False)), **k})
+        try:
+            super().initialize(prim_paths_expr=prim_paths_expr, track_contact_forces=track_contact_forces)
+        finally:
+            _mr.RigidPrimView = view_cls
         rotor_cfg = self.params["rotor_configuration"]
         arm = torch.as_tensor(rotor_cfg["arm_lengths"], dtype=torch.float32, device=self.device)
         angle = torch.as_tensor(rotor_cfg["rotor_angles"], dtype=torch.float32, device=self.device)

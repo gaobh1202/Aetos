@@ -70,6 +70,9 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--out", default=str(REPO / "outputs/aerial_cabinet_grasp/demo.npz"),
                     help="Where the recorded trajectory goes.")
 parser.add_argument("--video", default=None, help="Optional: write an .mp4 of the run (overview camera).")
+parser.add_argument("--robot-cameras", default=None, metavar="DIR",
+                    help="Optional: film each robot's own wrist and base camera (320x240) into DIR, one mp4 per "
+                         "camera plus a sheet of frames from the phases that robot acts in.")
 parser.add_argument("--video-every", type=int, default=5, help="Capture one frame every N control steps.")
 parser.add_argument("--arm-residual", type=float, default=None,
                     help="Override every preset's arm_dynamics_residual (1.0 = arm dynamics not frozen).")
@@ -79,6 +82,11 @@ parser.add_argument("--ki", type=float, nargs=3, default=None, metavar=("X", "Y"
 parser.add_argument("--only", choices=["all", "doors", "button"], default="all",
                     help="Run one half of the task: 'doors' stops once both doors are open; 'button' starts "
                          "with the doors already open and unattended, and only the Hummingbird works.")
+parser.add_argument("--physical", action="store_true",
+                    help="Nothing is moved kinematically: gripper contacts are simulated, the doors are turned and the "
+                         "button carried by contact and friction alone, no load is added, the arms keep their dynamics.")
+parser.add_argument("--squeeze", type=float, default=0.004,
+                    help="--physical: how far past the bar's width each hexa finger is commanded, m (assumed).")
 parser.add_argument("--gui", action="store_true", help="Open the Isaac Sim window instead of headless.")
 args = parser.parse_args()
 
@@ -95,7 +103,7 @@ with initialize_config_dir(version_base=None, config_dir=str(REPO / "cfg")):
     cfg = compose(config_name="train", overrides=[
         "task=AerialCabinetGrasp", f"headless={str(not args.gui).lower()}",
         "++task.env.num_envs=1", "++task.env.max_episode_length=100000",
-        "++task.filter_grasp_contacts=true",
+        f"++task.filter_grasp_contacts={str(not args.physical).lower()}",
         f"++task.sim.dt={DT}", "++task.sim.substeps=1",
     ])
 OmegaConf.resolve(cfg)
@@ -166,6 +174,17 @@ G_BODY_ALPHA = 0.05            # low-pass on the measured grasp-point offset
 DOOR_AGENT_KI = (3.0, 3.0, 2.0)
 SP_ACC_ALPHA = 0.05            # low-pass on the setpoint's own acceleration (feedforward)
 SP_ACC_MAX = 1.0               # ...and its bound, m/s^2
+# -- recording (--video) -------------------------------------------------------
+#: Two views, env frame, as (eye, target). The wide one takes in the whole bay
+#: -- the hexacopters start 4.5 m either side of the cabinet -- and is used
+#: while the doors are opened. The close one is in front of the cabinet and a
+#: little to one side, low enough to look into all three compartments past the
+#: open doors; the camera moves in to it while the Hummingbird flies up, and
+#: stays there for the retrieval.
+CAMERA_WIDE = ((2.0, -9.6, 4.3), (0.0, -0.6, 1.0))
+CAMERA_CLOSE = ((1.7, -5.6, 2.7), (0.0, 0.0, 1.3))
+VIDEO_DOME_INTENSITY = 400.0
+VIDEO_LAMP_INTENSITY = 60000.0
 
 PHASES = [("settle", 3.0)]
 if args.only != "button":
@@ -274,7 +293,10 @@ try:
         d = am.drone
         residual = am.cfg.arm_dynamics_residual if args.arm_residual is None else args.arm_residual
         # Once per process: freeze_arm_dynamics is not idempotent.
-        frozen = freeze_arm_dynamics(am, residual=float(residual))
+        if args.physical:
+            residual, frozen = 1.0, {"arm_mass": float("nan"), "base_mass": float("nan")}
+        else:
+            frozen = freeze_arm_dynamics(am, residual=float(residual))
         ki = args.ki if args.ki is not None else (DOOR_AGENT_KI if i < NUM_DOOR_AGENTS else None)
         pid_kwargs = {} if ki is None else {"ki": ki}
         if i < NUM_DOOR_AGENTS:
@@ -419,11 +441,107 @@ try:
         vp = get_active_viewport()
         cam = ViewportCameraState("/OmniverseKit_Persp", vp)
         ox, oy = float(origin[0]), float(origin[1])
-        cam.set_position_world(Gf.Vec3d(ox + 3.4, oy - 5.6, 3.7), True)
-        cam.set_target_world(Gf.Vec3d(ox + 0.0, oy + 0.1, 1.15), True)
+
+        def set_camera(w: float) -> None:
+            """w = 0 the wide view, 1 the close one."""
+            eye, target = ((1.0 - w) * np.array(CAMERA_WIDE[i]) + w * np.array(CAMERA_CLOSE[i]) for i in range(2))
+            cam.set_position_world(Gf.Vec3d(ox + eye[0], oy + eye[1], eye[2]), True)
+            cam.set_target_world(Gf.Vec3d(ox + target[0], oy + target[1], target[2]), True)
+
+        set_camera(0.0)
+
+        # Lights for the recording only. The bay's one light is a sun pointing
+        # straight down, which the cabinet's top and shelves keep out of every
+        # compartment: the Hummingbird and the button were black on black. A
+        # dome fills in the shadows everywhere, and a small lamp under each
+        # compartment's ceiling, towards the front, lights what is on the shelf.
+        from pxr import UsdGeom, UsdLux
+
+        stage = env.sim.stage
+        UsdLux.DomeLight.Define(stage, "/World/VideoLights/dome").CreateIntensityAttr(VIDEO_DOME_INTENSITY)
+        for c, (_, z_top) in enumerate(cabinet.compartment_z):
+            x, y, z = cabinet.to_parent((sum(cabinet.interior_x) / 2.0,
+                                         cabinet.interior_y[0] + 0.25 * (cabinet.interior_y[1] - cabinet.interior_y[0]),
+                                         z_top - 0.02))
+            lamp = UsdLux.SphereLight.Define(stage, f"/World/VideoLights/compartment_{c}")
+            lamp.CreateRadiusAttr(0.03)
+            lamp.CreateIntensityAttr(VIDEO_LAMP_INTENSITY)
+            UsdGeom.Xformable(lamp).AddTranslateOp().Set(Gf.Vec3d(ox + x, oy + y, z + float(origin[2])))
         frames_dir = Path(args.video).with_suffix("")
         shutil.rmtree(frames_dir, ignore_errors=True)
         frames_dir.mkdir(parents=True)
+
+    # ---- each robot's own cameras ----------------------------------------------
+    # wrist: on the gripper's link, behind and above the fingers, looking along them. base: on the airframe.
+    # The hexacopters carry their arm on top and reach forward, so theirs stands off to the left, behind and
+    # above the arm's root and looks forward and down (the arm in the lower right, as a third-person camera
+    # over a table); the Hummingbird's arm hangs straight down, so its camera sits under the airframe ahead
+    # of the arm and looks down along it (the arm's root at the bottom of the picture).
+    # Poses are given in world terms and turned into the link's frame once the arms have reached their
+    # working posture (after 'settle'), so they do not depend on how a link's axes happen to be authored.
+    robot_cams, robot_cam_frames, robot_cam_phase = [], {}, []
+
+    def _look(eye, target, up):
+        z = np.asarray(eye, float) - np.asarray(target, float)
+        z /= np.linalg.norm(z)
+        x = np.cross(up, z)
+        x /= np.linalg.norm(x)
+        return np.stack([x, np.cross(z, x), z], 1)   # USD camera: looks along -z, +y up
+
+    def _q_mat(q):
+        return np.stack([q_rot(q, e) for e in np.eye(3)], 1)
+
+    if args.robot_cameras:
+        from isaacsim.sensors.camera import Camera
+        from pxr import Gf, Usd, UsdGeom, UsdPhysics
+
+        stage = env.sim.stage
+        bodies = [x for x in Usd.PrimRange(stage.GetPseudoRoot()) if x.HasAPI(UsdPhysics.RigidBodyAPI)]
+        for i, a in enumerate(agents):
+            ee = "ee_link" if a["is_door_agent"] else "Housing"
+            for cam_name, link in (("wrist", ee), ("base", "base_link")):
+                want = link_pose(a, link)[0]
+                cands = [x for x in bodies if x.GetName() == link]
+                prim = min(cands, key=lambda x: np.linalg.norm(
+                    np.array(UsdGeom.Xformable(x).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()) - want))
+                path = f"{prim.GetPath().pathString}/{cam_name}_cam"
+                rcam = UsdGeom.Camera.Define(stage, path)
+                t_op, o_op = rcam.AddTranslateOp(), rcam.AddOrientOp()
+                rcam.CreateFocalLengthAttr(12.0)
+                rcam.CreateClippingRangeAttr(Gf.Vec2f(0.01, 100.0))
+                sensor = Camera(prim_path=path, resolution=(320, 240))
+                sensor.initialize()
+                robot_cams.append(dict(agent=i, name=cam_name, link=link, t=t_op, o=o_op, sensor=sensor, placed=False))
+                robot_cam_frames[(i, cam_name)] = []
+
+    def place_robot_cameras() -> None:
+        from pxr import Gf
+        from scipy.spatial.transform import Rotation
+
+        for c in robot_cams:
+            a = agents[c["agent"]]
+            lp, lq = link_pose(a, c["link"])
+            bp, bq = link_pose(a, "base_link")
+            fwd, left, up = (q_rot(bq, e) for e in np.eye(3))
+            gp = grasp_point(a) + origin
+            if a["is_door_agent"]:
+                f = q_rot(link_pose(a, "ee_link")[1], (1.0, 0.0, 0.0))     # along the fingers
+                if c["name"] == "wrist":
+                    eye, target, upv = gp - 0.30 * f + 0.10 * up, gp + 0.05 * f, up
+                else:
+                    eye = bp - 0.25 * fwd + 0.30 * left + 0.45 * up
+                    target, upv = bp + 0.70 * fwd + 0.10 * left + HANDLE_BELOW_M * up, up
+            else:
+                f = q_rot(link_pose(a, "Housing")[1], (0.0, 0.0, 1.0))     # along the tool, downwards
+                if c["name"] == "wrist":
+                    eye, target, upv = gp - 0.16 * f - 0.06 * fwd, gp + 0.03 * f, -fwd   # the gripper at the bottom of the picture
+                else:
+                    eye, target, upv = bp + 0.12 * fwd - 0.03 * up, bp - 0.38 * up, fwd
+            Rl = _q_mat(lq).T
+            x, y, z, w = Rotation.from_matrix(Rl @ _look(eye, target, upv)).as_quat()
+            c["t"].Set(Gf.Vec3d(*[float(v) for v in Rl @ (eye - lp)]))
+            c["o"].Set(Gf.Quatf(float(w), float(x), float(y), float(z)))
+            c["placed"] = True
 
     rec = {k: [] for k in ["t", "phase", "door_open", "door_held", "button_pos", "button_held"]}
     for i in range(len(agents)):
@@ -450,9 +568,18 @@ try:
         hexacopter, so 2 deg of yaw lag while it swings round with a door puts
         the gripper 3 cm off the handle sideways -- measured, with the
         commanded heading here. This way the position loop makes up for it.
+
+        The Hummingbird's offset is measured in its body frame instead, i.e.
+        where the grasp point sits once the airframe is level again. It has to
+        tilt to move, and its tool hangs 0.38 m below it, so in the heading
+        frame every tilt showed up as the grasp point swinging back; taking
+        that off the target pushed the setpoint further the way the drone was
+        already accelerating, and the loop oscillated until it flipped over on
+        its way into the cabinet (measured: 40 deg of tilt within 5 s).
         """
         yaw = drone_yaw(a)
-        g = yaw_rot(-yaw, grasp_point(a) - drone_pos(a))
+        offset = grasp_point(a) - drone_pos(a)
+        g = yaw_rot(-yaw, offset) if a["is_door_agent"] else q_rot(q_conj(a["st"][3:7]), offset)
         a["g_body"] = g if a["g_body"] is None else (1 - G_BODY_ALPHA) * a["g_body"] + G_BODY_ALPHA * g
         return np.asarray(target_gp) - yaw_rot(yaw, a["g_body"])
 
@@ -495,7 +622,7 @@ try:
                 a["sp"] = track(a, handle(dd, 0.0), a["yaw_sp"])
             elif kind == "close":
                 a["sp"] = track(a, handle(dd, 0.0), a["yaw_sp"])
-                q = HEXA_FINGER_OPEN + u * (bar_half - HEXA_FINGER_OPEN)
+                q = HEXA_FINGER_OPEN + u * (bar_half - (args.squeeze if args.physical else 0.0) - HEXA_FINGER_OPEN)
                 a["arm_target"] = joint_targets(a, arm_lfinger_joint=q, arm_rfinger_joint=q)
             elif kind == "open":
                 f = door_cmd[dd] = DOOR_OPEN_TARGET * u
@@ -527,7 +654,7 @@ try:
             for j in range(NUM_DOOR_AGENTS):
                 b = agents[j]
                 b["load"][:] = 0.0
-                if not door_held[j]:
+                if not door_held[j] or args.physical:
                     continue
                 gp = grasp_point(b)
                 frac = wrap(angle_about_hinge(j, gp) - arc[j]["closed"]) / arc[j]["sweep"]
@@ -544,7 +671,7 @@ try:
                 b["load"][:] = -hinge_damping * rate / arc[j]["radius"] * tangent
 
             # ---- a held button goes where the gripper is --------------------------
-            if button_held:
+            if button_held and not args.physical:
                 hp, hq = link_pose(retriever, "Housing")
                 for view, (p_rel, q_rel) in zip(button_views, button_rel):
                     view.set_world_poses(
@@ -601,7 +728,21 @@ try:
             button_now = button_pose()[0]
             doors_now = cabinet.get_door_open_fraction()[0].cpu().numpy()
 
+            if robot_cams and pid >= 1 and step % args.video_every == 0:
+                if not robot_cams[0]["placed"]:
+                    place_robot_cameras()
+                    for _ in range(12):
+                        env.sim.render()
+                env.sim.render()
+                shots = {(c["agent"], c["name"]): c["sensor"].get_rgba() for c in robot_cams}
+                if all(v is not None and len(v) for v in shots.values()):
+                    for k, v in shots.items():
+                        robot_cam_frames[k].append(np.asarray(v)[..., :3].astype(np.uint8))
+                    robot_cam_phase.append(pname)
+
             if frames_dir is not None and step % args.video_every == 0:
+                if pname == "retriever_fly":
+                    set_camera(u)
                 env.sim.render()
                 capture_viewport_to_file(vp, str(frames_dir / f"{frame:05d}.png"))
                 env.sim.render()
@@ -624,7 +765,7 @@ try:
             grasp_err[dd] = float(np.linalg.norm(gp[:2] - h[:2]))
             gap = sum(a["q"][a["joint_names"].index(j)] for j in ("arm_lfinger_joint", "arm_rfinger_joint"))
             on_bar = grasp_err[dd] < GRASP_TOL_M and abs(gp[2] - h[2]) < bar_half_len - 0.02
-            closed = abs(gap - 2.0 * bar_half) < 0.006
+            closed = abs(gap - 2.0 * bar_half) < 0.006 or args.physical
             print(f"[demo]   door {dd}: grasp point {grasp_err[dd] * 1e3:.1f} mm off the handle axis, "
                   f"{(gp[2] - h[2]) * 1e3:+.1f} mm along it; finger gap {gap * 1e3:.1f} mm on a "
                   f"{2e3 * bar_half:.0f} mm bar -> {'GRASPED' if on_bar and closed else 'missed'}", flush=True)
@@ -643,7 +784,8 @@ try:
                 for view in button_views:
                     bp, bq = button_pose(view)
                     button_rel.append((q_rot(q_conj(hq), bp - hp), q_mul(q_conj(hq), bq)))
-                    view.disable_gravities()
+                    if not args.physical:
+                        view.disable_gravities()
                 button_held = True
 
         err = [float(np.linalg.norm(drone_pos(b) - b["sp"])) for b in agents]
@@ -652,6 +794,13 @@ try:
               f"tilt (deg) {np.round(tilt, 1).tolist()}  doors {np.round(doors_now, 3).tolist()}  "
               f"I-term (m/s^2) {[np.round(b['ctrl'].integral_acc[0].numpy(), 2).tolist() for b in agents]}",
               flush=True)
+        if robot_cams and robot_cam_phase:  # all six views as each phase ends: agents left to right, wrist over base
+            from PIL import Image
+
+            Path(args.robot_cameras).mkdir(parents=True, exist_ok=True)
+            sheet = np.concatenate([np.concatenate([robot_cam_frames[(k, n)][-1] for k in range(len(agents))], 1)
+                                    for n in ("wrist", "base")], 0)
+            Image.fromarray(sheet).save(str(Path(args.robot_cameras) / f"phase_{pid:02d}_{pname}.png"))
         if frames_dir is not None:
             env.sim.render()
             capture_viewport_to_file(vp, str(frames_dir.parent / f"{frames_dir.name}_{pid:02d}_{pname}.png"))
@@ -696,6 +845,25 @@ try:
                             "applied to the drone's base_link; the held button is carried kinematically"),
     )
     print(f"[demo] trajectory -> {out}", flush=True)
+
+    if robot_cams and robot_cam_phase:
+        import imageio.v2 as iio
+        from PIL import Image
+
+        cam_dir = Path(args.robot_cameras)
+        cam_dir.mkdir(parents=True, exist_ok=True)
+        fps = round(1 / (dt * args.video_every))
+        for i, a in enumerate(agents):
+            tag = f"agent{i}_{env.aerial_manipulators[i].cfg.drone_type}"
+            mine = [n for n, ph in enumerate(robot_cam_phase)
+                    if (ph.endswith(f"_{i}") if a["is_door_agent"] else ph.startswith("retriever"))]
+            rows = []
+            for cam_name in ("wrist", "base"):
+                fr = robot_cam_frames[(i, cam_name)]
+                iio.mimsave(str(cam_dir / f"{tag}_{cam_name}.mp4"), fr, fps=fps, macro_block_size=1)
+                rows.append(np.concatenate([fr[mine[k]] for k in np.linspace(0, len(mine) - 1, 8).astype(int)], 1))
+            Image.fromarray(np.concatenate(rows, 0)).save(str(cam_dir / f"{tag}_keyframes.png"))
+        print(f"[demo] robot cameras -> {cam_dir}", flush=True)
 
     if frames_dir is not None and frame:
         import imageio_ffmpeg  # its bundled ffmpeg; a system build may lack the png decoder

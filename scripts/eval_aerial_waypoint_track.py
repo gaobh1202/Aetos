@@ -9,6 +9,10 @@ arm was doing (dataset replay / random walk / static pose).
 Film one episode instead (the camera follows the reference point, drawn as a red ball):
     python scripts/eval_aerial_waypoint_track.py --actor .../actor.pt --num-envs 4 --video out.mp4
 The same --seed gives every controller the same route, arm motion and payload.
+
+Stills of all the parallel envs for a figure, taken after --still-seconds of the controller flying them:
+    python scripts/eval_aerial_waypoint_track.py --task AerialWaypointTrackAirbot --actor .../actor.pt --num-envs 256 \
+        --override ++task.env.env_spacing=4.5 --still out_dir
 """
 import argparse
 import os
@@ -24,6 +28,15 @@ p.add_argument("--seed", type=int, default=1000)
 p.add_argument("--video", default=None, help="mp4 of the first episode of --video-env (then stop)")
 p.add_argument("--video-env", type=int, default=0)
 p.add_argument("--video-every", type=int, default=2, help="control steps per frame")
+p.add_argument("--still", default=None, metavar="DIR", help="save views of all the envs after --still-seconds (then stop)")
+p.add_argument("--still-seconds", type=float, default=4.0)
+p.add_argument("--still-size", type=int, nargs=2, default=[3840, 2160])
+p.add_argument("--still-floor-glow", type=float, default=0.7, help="--still-floor: the share of the colour that is emitted, not lit")
+p.add_argument("--still-views", nargs="+", default=None, help="--still: only these views (default: all)")
+p.add_argument("--still-floor", type=float, nargs=3, default=None, metavar=("R", "G", "B"),
+               help="--still: one plain colour under the envs instead of the grid plane (rendering only: the plane is "
+                    "taken away once the simulation is over)")
+p.add_argument("--task", default="AerialWaypointTrack", help="task config: AerialWaypointTrack (iris650_soarm100) or AerialWaypointTrackAirbot (amov950_airbot_bottom)")
 p.add_argument("--override", nargs="*", default=[], help="extra hydra overrides, e.g. ++task.arm_obs=state")
 args = p.parse_args()
 
@@ -33,9 +46,9 @@ from omegaconf import OmegaConf  # noqa: E402
 from aetos_multiam import init_simulation_app  # noqa: E402
 
 with initialize_config_dir(version_base=None, config_dir=str(REPO / "cfg")):
-    cfg = compose(config_name="train", overrides=["task=AerialWaypointTrack", "headless=true", f"seed={args.seed}",
+    cfg = compose(config_name="train", overrides=[f"task={args.task}", "headless=true", f"seed={args.seed}",
                                                   f"++task.env.num_envs={args.num_envs}",
-                                                  *(["++task.visuals=true"] if args.video else []), *args.override])
+                                                  *(["++task.visuals=true"] if args.video or args.still else []), *args.override])
 OmegaConf.resolve(cfg)
 OmegaConf.set_struct(cfg, False)
 app = init_simulation_app(cfg)
@@ -54,10 +67,80 @@ try:
     td = env.reset()
     actor = None
     if args.actor:
-        obs_dim = td[OBS].shape[-1]
-        actor = nn.Sequential(nn.Linear(obs_dim, 256), nn.LayerNorm(256), nn.ReLU(),
-                              nn.Linear(256, 256), nn.ReLU(), nn.Linear(256, 8)).to(dev)  # as the training script's
-        actor.load_state_dict(torch.load(args.actor, map_location=dev))
+        from aetos_multiam.environments.single.aerial_waypoint_track import FlightPolicy
+
+        actor = FlightPolicy(args.actor, dev)  # with its latent context, if it was trained with one
+
+    def act(td):
+        return actor.act(td["wm", "state"], None, None, None, obs=td[OBS][:, 0]).unsqueeze(1)
+    if args.still:
+        import numpy as np
+        from omni.kit.viewport.utility import capture_viewport_to_file, get_active_viewport
+        from omni.kit.viewport.utility.camera_state import ViewportCameraState
+        from pxr import Gf, UsdLux
+        import omni.usd
+
+        for _ in range(round(args.still_seconds / env.ctrl_dt)):
+            with torch.no_grad():
+                a = env.expert_action() if actor is None else act(td)
+            td.set(ACT, a)
+            out, td = env.step_and_maybe_reset(td)
+            if actor is not None:
+                actor.reset(out["next"]["done"].reshape(N))
+        out_dir = Path(args.still)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        UsdLux.DomeLight.Define(omni.usd.get_context().get_stage(), "/World/StillLights/dome").CreateIntensityAttr(400.0)
+        o = env.envs_positions.cpu().numpy()
+        c, half = (o.min(0) + o.max(0)) / 2, float((o.max(0) - o.min(0))[:2].max()) / 2 + 2.0
+        pitch = float(np.unique(np.round(o[:, 0], 3))[1] - np.unique(np.round(o[:, 0], 3))[0]) if N > 1 else 4.0
+        c[2] = 1.5
+        if args.still_floor is not None:
+            from pxr import Sdf, UsdGeom, UsdShade
+            stage = omni.usd.get_context().get_stage()
+            stage.GetPrimAtPath("/World/defaultGroundPlane").SetActive(False)
+            slab = UsdGeom.Cube.Define(stage, "/World/StillFloor")
+            slab.CreateSizeAttr(1.0)
+            slab.AddTranslateOp().Set(Gf.Vec3d(float(c[0]), float(c[1]), -0.05))
+            slab.AddScaleOp().Set(Gf.Vec3f(40.0 * half, 40.0 * half, 0.1))  # past the horizon of every view
+            mat = UsdShade.Material.Define(stage, "/World/StillFloorMaterial")
+            sh = UsdShade.Shader.Define(stage, "/World/StillFloorMaterial/shader")
+            sh.CreateIdAttr("UsdPreviewSurface")
+            # mostly its own light, so that it is one colour up to the horizon whatever the lamps do; the rest is
+            # lit, which is what the robots' shadows are seen in
+            g = args.still_floor_glow
+            sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*[(1 - g) * v for v in args.still_floor]))
+            sh.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*[g * v for v in args.still_floor]))
+            sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(1.0)
+            sh.CreateInput("useSpecularWorkflow", Sdf.ValueTypeNames.Int).Set(1)
+            sh.CreateInput("specularColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.0, 0.0, 0.0))
+            mat.CreateSurfaceOutput().ConnectToSource(sh.ConnectableAPI(), "surface")
+            UsdShade.MaterialBindingAPI.Apply(slab.GetPrim()).Bind(mat)
+        vp = get_active_viewport()
+        vp.resolution = tuple(args.still_size)
+        cs = ViewportCameraState("/OmniverseKit_Persp", vp)
+        views = {  # eye, target (offsets from the grid's centre)
+            "overview": ((-1.25 * half, -1.9 * half, 1.25 * half), (0.0, -0.1 * half, 0.0)),
+            "overview_high": ((-0.6 * half, -1.5 * half, 1.9 * half), (0.0, -0.05 * half, 0.0)),
+            "rows": ((-0.5 * pitch, -half - 1.2 * pitch, 2.4 * pitch), (0.0, 0.15 * half, -1.0)),
+            "rows_low": ((-0.5 * pitch, -half - 0.6 * pitch, 1.1 * pitch), (0.0, 0.3 * half, -0.5)),
+            "diagonal": ((-half - 0.9 * pitch, -half - 0.9 * pitch, 2.0 * pitch), (0.0, 0.0, -1.0)),
+            # as rows, from inside the grid: the nearest robots are a few metres from the camera
+            "rows_near": ((-0.5 * pitch, -half + 1.0 * pitch, 1.3 * pitch), (0.0, 0.1 * half, -0.5)),
+            "rows_close": ((-0.5 * pitch, -half + 2.5 * pitch, 0.9 * pitch), (0.0, 0.2 * half, 0.0)),
+            "rows_closest": ((-0.5 * pitch, -half + 3.5 * pitch, 0.7 * pitch), (0.0, 0.0, 0.5)),
+        }
+        if args.still_views:
+            views = {k: views[k] for k in args.still_views}
+        for name, (eye, tgt) in views.items():
+            cs.set_position_world(Gf.Vec3d(*(c + np.array(eye)).tolist()), True)
+            cs.set_target_world(Gf.Vec3d(*(c + np.array(tgt)).tolist()), True)
+            for _ in range(60):
+                env.sim.render()
+            capture_viewport_to_file(vp, str(out_dir / f"parallel_{N}envs_{name}.png"))
+            for _ in range(4):
+                env.sim.render()
+            print(f"[still] {out_dir / f'parallel_{N}envs_{name}.png'}", flush=True)
+        raise SystemExit
     if args.video:
         import shutil
         import subprocess
@@ -91,7 +174,7 @@ try:
         frame = k = 0
         while True:
             with torch.no_grad():
-                a = env.expert_action() if actor is None else torch.tanh(actor(td[OBS]).chunk(2, -1)[0])
+                a = env.expert_action() if actor is None else act(td)
             td.set(ACT, a)
             mode, load = ARM_MODES[int(env.arm_mode[ve])], float(env.load_n[ve])
             out, td = env.step_and_maybe_reset(td)
@@ -121,12 +204,14 @@ try:
     ep, modes = {k: [] for k in keys}, []
     while len(modes) < args.episodes:
         with torch.no_grad():
-            a = env.expert_action() if actor is None else torch.tanh(actor(td[OBS]).chunk(2, -1)[0])
+            a = env.expert_action() if actor is None else act(td)
         td.set(ACT, a)
         mode = env.arm_mode.clone()
         out, td = env.step_and_maybe_reset(td)
         nxt = out["next"]
         done = nxt["done"].reshape(N)
+        if actor is not None:
+            actor.reset(done)  # a new episode starts with no history
         if done.any():
             for k in keys:
                 src = nxt["terminated"].float() if k == "terminated_early" else nxt["stats", k]

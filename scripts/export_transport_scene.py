@@ -20,6 +20,8 @@ p.add_argument("--starts", type=float, nargs="+", default=None, metavar="X Y Z",
                help="start position of each robot (three numbers per robot); default: the painted zones' centres")
 p.add_argument("--yaw-offset-deg", type=float, nargs="+", default=None,
                help="with --starts: each robot heads at the box (arm and gripper forward), turned by this much")
+p.add_argument("--robot", default="iris650_soarm100", choices=["iris650_soarm100", "amov950_airbot_bottom"],
+               help="which pair of aerial manipulators (scripts/arm_skill_robots.py)")
 p.add_argument("--instruction", default="Move the box from the pick table onto the green rectangle on the drop table.")
 args = p.parse_args()
 
@@ -28,8 +30,11 @@ from omegaconf import OmegaConf  # noqa: E402
 
 from aetos_multiam import init_simulation_app  # noqa: E402
 
+from arm_skill_robots import ROBOTS  # noqa: E402  (scripts/arm_skill_robots.py)
+
+ROBOT = ROBOTS[args.robot]
 with initialize_config_dir(version_base=None, config_dir=str(REPO / "cfg")):
-    cfg = compose(config_name="train", overrides=["task=AerialTransport", "headless=true", "++task.env.num_envs=1"])
+    cfg = compose(config_name="train", overrides=[f"task={ROBOT['transport_task']}", "headless=true", "++task.env.num_envs=1"])
 OmegaConf.resolve(cfg)
 OmegaConf.set_struct(cfg, False)
 app = init_simulation_app(cfg)
@@ -74,7 +79,7 @@ try:
     robots = []
     for i, am in enumerate(env.aerial_manipulators):
         st = am.drone.get_state()[0, 0]
-        robots.append(dict(name=f"am_{i}", type="quadrotor (0.65 m) with a 5-DoF arm and parallel gripper",
+        robots.append(dict(name=f"am_{i}", type=ROBOT["description"], preset=args.robot,
                            position=[round(float(v), 3) for v in st[:3]],
                            yaw_deg=round(math.degrees(float(quaternion_to_euler(st[3:7])[2])), 1)))
     scene = dict(task="AerialTransport", instruction=args.instruction, robots=robots, objects=[

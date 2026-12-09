@@ -82,7 +82,7 @@ class Cabinet(AetosObject):
     #: drawn in the USD -- ``handle_position`` applies the correction above. The
     #: bar is vertical, 23 x 23 mm in section and 195 mm long, standing 37 mm
     #: proud of the door's outer face, near its free edge.
-    handle_center_open = ((-0.4265, -0.5120, 0.6895), (0.4085, -0.5120, 0.6895))
+    handle_center_open = ((-0.43675, -0.5092, 0.6895), (0.4085, -0.5120, 0.6895))  # centres of the handle collider boxes
     handle_bar_section_m = 0.023
     handle_bar_length_m = 0.195
     #: Clear interior: x and y extents, and each compartment's (floor, ceiling).
@@ -96,6 +96,12 @@ class Cabinet(AetosObject):
     # as (min, max) corners with the door open.
     _door1_panel_box = ((0.362, -0.537, 0.087), (0.390, -0.111, 1.268))
     _door1_handle_box = ((0.390, -0.5236, 0.592), (0.427, -0.5004, 0.787))
+
+    # -x door, likewise. The asset gives it 15 convex hulls; the two around the handle are 85 mm wide at scale 2 --
+    # the bar is 46 -- and fill the space either side of it, so no gripper could close on the bar (measured:
+    # scripts/run_cabinet_program.py, the fingers stopped on the hull's face). Boxes read off the door's drawn mesh.
+    _door0_panel_box = ((-0.4219, -0.5413, 0.0824), (-0.3835, -0.1165, 1.2719))
+    _door0_handle_box = ((-0.4516, -0.5204, 0.5815), (-0.4219, -0.4980, 0.7980))
 
     #: Angular damping on the hinges, N*m*s/deg -- twice the asset's own 0.1.
     #: A door let go of mid-swing coasts to a stop within a few degrees
@@ -220,18 +226,21 @@ class Cabinet(AetosObject):
             mass.GetPrincipalAxesAttr().Set(Gf.Quatf(0.0, 0.0, 0.0, 0.0))
             mass.GetCenterOfMassAttr().Set(Gf.Vec3f(float("-inf")))
 
-        self._rebuild_plus_x_door_colliders(root)
+        self._rebuild_door_colliders(root, 1, "Colliders_00", self._door1_panel_box, self._door1_handle_box)
+        self._rebuild_door_colliders(root, 0, "Colliders_01", self._door0_panel_box, self._door0_handle_box)
         return prim_path
 
-    def _rebuild_plus_x_door_colliders(self, root: str) -> None:
+    def _rebuild_door_colliders(self, root: str, door: int, group: str, panel_box, handle_box) -> None:
+        """A door's authored convex hulls off, a panel slab and a handle bar box in their place."""
         stage = get_current_stage()
-        colliders = f"{root}/{self.door_body_names[1]}/Colliders_00"
-        hull = stage.GetPrimAtPath(f"{colliders}/Collider_0")
-        if not hull.IsValid():
-            raise RuntimeError(f"Cabinet: expected collider not found: {colliders}/Collider_0")
-        UsdPhysics.CollisionAPI(hull).CreateCollisionEnabledAttr(False)
+        colliders = f"{root}/{self.door_body_names[door]}/{group}"
+        hulls = [p for p in stage.GetPrimAtPath(colliders).GetChildren() if p.GetName().startswith("Collider_")]
+        if not hulls:
+            raise RuntimeError(f"Cabinet: expected colliders not found under {colliders}")
+        for hull in hulls:
+            UsdPhysics.CollisionAPI(hull).CreateCollisionEnabledAttr(False)
 
-        for tag, (lo, hi) in (("panel", self._door1_panel_box), ("handle", self._door1_handle_box)):
+        for tag, (lo, hi) in (("panel", panel_box), ("handle", handle_box)):
             size = [h - l for l, h in zip(lo, hi)]
             center = [(l + h) / 2.0 for l, h in zip(lo, hi)]
             center[2] -= _ARTICULATION_Z_M

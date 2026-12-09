@@ -32,6 +32,8 @@ from torchrl.data import Bounded, Composite, Unbounded
 
 from omni_drones.utils.torchrl import AgentSpec
 
+from aetos_multiam.tasks.rotor_interaction import RotorInteractionCfg, interaction_accelerations
+
 from ..aerial_manipulation_env import AerialManipulationEnv
 
 
@@ -52,6 +54,10 @@ class CollaborativeAerialEnv(AerialManipulationEnv):
         self.drone_action = str(cfg.task.get("drone_action", "rotor"))
         if self.drone_action not in ("rotor", "ctbr"):
             raise ValueError(f"task.drone_action must be 'rotor' or 'ctbr', got {self.drone_action!r}")
+        # Rotor wash between the robots of one env (off by default):
+        #   interaction: {mode: both, horizontal_m_s2: 0.5, vertical_m_s2: 0.5, length_m: 2.0}
+        # See aetos_multiam/tasks/rotor_interaction.py for the law and what it is not.
+        self.interaction = RotorInteractionCfg.from_cfg(cfg.task.get("interaction", None))
         super().__init__(cfg, headless)
 
     def _setup_references(self) -> None:
@@ -67,6 +73,34 @@ class CollaborativeAerialEnv(AerialManipulationEnv):
 
                 self.rate_controllers.append(
                     PX4RateController(am.drone.params, physics_dt, self.num_envs, self.device))
+
+        if self.interaction.enabled:
+            # The whole vehicle (airframe, arm, gripper) is accelerated, so the force is its total mass
+            # times the acceleration. It is applied at the drone body, not spread over the links.
+            self._am_mass = [am.drone._view.get_body_masses().reshape(self.num_envs, -1).sum(-1).to(self.device)
+                             for am in self.aerial_manipulators]
+            self.interaction_acc = torch.zeros(self.num_envs, self.num_agents, 3, device=self.device)
+            for am in self.aerial_manipulators:
+                am.external_force = torch.zeros(self.num_envs, 3, device=self.device)
+
+    #: A vehicle takes part in the rotor wash once its rotors carry this share of its weight
+    #: (on the ground with idle rotors it neither disturbs the others nor is disturbed).
+    INTERACTION_MIN_THRUST_FRAC = 0.3
+
+    def _update_interaction(self) -> None:
+        """Rotor-wash force on every robot for the coming physics step. Call once per physics
+        step, before any robot's ``apply_action``."""
+        if not self.interaction.enabled:
+            return
+        pos, active = [], []
+        for am, mass in zip(self.aerial_manipulators, self._am_mass):
+            pos.append(am.drone.get_state()[..., :3].reshape(self.num_envs, 3))
+            thrust = am.drone.thrusts[..., 2].reshape(self.num_envs, -1).sum(-1)  # of the previous step
+            active.append(thrust > self.INTERACTION_MIN_THRUST_FRAC * mass * 9.81)
+        self.interaction_acc = interaction_accelerations(
+            torch.stack(pos, 1), self.interaction, torch.stack(active, 1))
+        for i, (am, mass) in enumerate(zip(self.aerial_manipulators, self._am_mass)):
+            am.external_force = self.interaction_acc[:, i] * mass.unsqueeze(-1)
 
     # -- scene: no task object yet, see module docstring ---------------------
 
@@ -137,6 +171,7 @@ class CollaborativeAerialEnv(AerialManipulationEnv):
             am.reset_arm_joints(env_ids)
 
     def _pre_sim_step(self, tensordict: TensorDict) -> None:
+        self._update_interaction()
         for key, am in zip(self._agent_keys, self.aerial_manipulators):
             # Keep the (num_envs, 1, action_dim) shape as-is -- the trailing
             # "1" matches drone.shape and is what MultirotorBase.apply_action's
