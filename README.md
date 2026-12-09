@@ -186,7 +186,6 @@ export ISAACSIM_PATH=/home/benhua/isaacsim
 conda activate aetos
 
 python examples/show_robot.py --robot all --headless    # all six robots spawn
-python debug/verify_iris650_flight.py                   # one of them actually flies
 python scripts/run_single_smoke.py task=AerialButtonGrasp headless=true
 ```
 
@@ -352,7 +351,6 @@ aetos_multiam/
   utils/usd_fixups.py                      # vendored-asset repairs applied at spawn
 cfg/task/                                  # hydra task configs
 scripts/                                   # task entry points + USD export tooling
-debug/                                     # asset/simulator measurement + verification (see debug/README.md)
 examples/                                  # show_robot, show_am_action, teleop demos
 ```
 

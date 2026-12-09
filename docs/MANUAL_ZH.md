@@ -183,9 +183,9 @@ ambench_750(黑桨)看着是对的。
 2. iris650 的 `sites/` 下有 IMU 和每个旋翼的推力点 gprim,一起被染了色(看不见,
    但计数对不上)。
 
-验证:`python debug/check_drone_livery.py` —— spawn 全部六个机型,断言每个
+验证方式:spawn 全部六个机型,确认每个
 airframe 的 frame/桨数量对得上、且没有任何 livery 材质漏到机械臂上;两个
-`livery=False` 的机型必须一个都没碰。当前输出:四个重绘机型都是 frame=1 / props=4,
+`livery=False` 的机型必须一个都没碰。当前结果:四个重绘机型都是 frame=1 / props=4,
 另外两个 opted out。
 
 ---
@@ -494,10 +494,6 @@ spawn 位姿** —— 这是 2026-11-09 补的:在那之前它们一条旋翼指
 训练用的 32 份克隆没意义)、`++task.weld_robot=false`、`headless` 跟着命令行走。
 
 ### 6bis. SO-ARM 夹爪的开闭范围(实测)
-
-```bash
-python debug/measure_gripper_range.py
-```
 
 `gripper` 关节行程 **−10° … +100°**(−0.1745 … +1.7453 rad),共 110°。换算成
 两个指尖之间的距离:
@@ -936,21 +932,6 @@ python scripts/export_robot_usd.py --config scripts/export_configs/iris650_soarm
 以后再加走 `raw_usd_path` 的机型,记得这一条。
 
 这六个 USD 和 `resources/` 里的六个动图,都在 2026-11-09 用统一涂装重新生成过。
-
----
-
-## 9bis. `scripts/` 和 `debug/` 的分界
-
-- **`scripts/`** —— 和具体任务或算法强相关的:任务入口
-  (`run_single_smoke.py`、`run_collab_smoke.py`)、资产导出
-  工具(`export_robot_usd.py`),以及**绑定到某个任务**的验证脚本 ——
-  `check_gear_assembly.py` 会直接构建 `AerialAssembly` 环境、断言那个任务自己的
-  要求(两个齿轮都座住且啮合),所以它和任务入口放在一起。
-- **`debug/`** —— 只回答"这个资产/仿真器本身是不是我们以为的那样",不碰任务也不碰
-  算法,benchmark 里没有任何代码 import 它们:
-  `measure_gripper_range.py`(夹爪开口 vs 关节角)、
-  `verify_iris650_flight.py`(iris650 改完资产后还推不推得动、悬不悬得住)、
-  `check_drone_livery.py`(见 §3bis)。
 
 ---
 

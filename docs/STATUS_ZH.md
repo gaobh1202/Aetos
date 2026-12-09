@@ -97,7 +97,6 @@ python scripts/arm_mocap_control.py --preset iris650_soarm100 --test
 
 ### 第 3 级：飞行
 ```bash
-python debug/verify_iris650_flight.py
 python examples/show_am_action.py --preset all --headless
 ```
 期望：六个机型都完成起飞、平移、偏航、摆臂、降落；机身倾角量级见 README。
@@ -114,7 +113,6 @@ python scripts/collect_arm_grasp_demo.py --episodes 50
 ```bash
 python scripts/run_collab_smoke.py task=AerialTransport headless=true task.env.num_envs=2
 python scripts/collect_aerial_transport_demo.py --num-episodes 2
-python debug/check_aerial_transport_track.py --num-envs 16
 python scripts/train_aerial_transport_track.py --num-envs 32 --steps 20000
 ```
 期望：都能跑完不报错（具体数值未复核）。
