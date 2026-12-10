@@ -27,7 +27,7 @@ handle *at the drop table*, so the placeholder at least points the right way.
 from typing import List, Sequence
 
 import numpy as np
-from isaacsim.core.api.objects import FixedCuboid, VisualCuboid
+from aetos_multiam.compat import FixedCuboid, VisualCuboid
 
 from aetos_multiam.objects import CarryBox
 from aetos_multiam.scenes import WarehouseArena
@@ -108,7 +108,7 @@ class AerialTransport(CollaborativeAerialEnv):
     def _finger_pad_friction(self) -> None:
         """Friction of the amov950_airbot fingers (authored before the sim starts): without it the handle bar
         slides out of the gripper under the box's weight. See drones/amov_drone_arm.py."""
-        from isaacsim.core.utils.stage import get_current_stage
+        from aetos_multiam.compat import get_current_stage
         from pxr import Usd, UsdPhysics, UsdShade
 
         from aetos_multiam.robots.drones.amov_drone_arm import FINGER_PAD_FRICTION
@@ -138,7 +138,7 @@ class AerialTransport(CollaborativeAerialEnv):
         elbow ~1 rad and drags the drones off their setpoints. Grasp contact is
         then judged geometrically instead (see
         scripts/collect_aerial_transport_demo.py)."""
-        from isaacsim.core.utils.stage import get_current_stage
+        from aetos_multiam.compat import get_current_stage
         from pxr import UsdPhysics
 
         ns = self.template_env_ns

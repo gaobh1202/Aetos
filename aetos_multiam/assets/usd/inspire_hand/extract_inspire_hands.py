@@ -24,7 +24,7 @@ and copy those prims too. kuka_w_hand.usd doesn't use this scheme at all
 (its visuals/collisions are plain inline Mesh prims, confirmed separately)
 so its extraction doesn't need this step.
 """
-from isaacsim import SimulationApp
+from aetos_multiam.compat import SimulationApp
 app = SimulationApp({"headless": True})
 
 from pxr import Usd, UsdGeom, UsdPhysics, Sdf

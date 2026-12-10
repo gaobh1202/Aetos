@@ -109,6 +109,7 @@ try:
 
     from omni_drones.utils.torch import euler_to_quaternion, quat_rotate_inverse, quaternion_to_rotation_matrix
     from omni_drones.views import RigidPrimView
+    from aetos_multiam.compat import physics_sim_view
     from aetos_multiam.environments import make as make_env
     from aetos_multiam.environments.single.aerial_waypoint_track import (
         ARM_LOOKAHEAD, EXO_DIM, LOOKAHEAD, S_POS, S_RATE, S_ROT, S_VEL, STATE_DIM, X_REF_POS, X_REF_VEL, FlightPolicy)
@@ -188,7 +189,7 @@ try:
     button_views = [button._view]
     for body in button.root_body_names[1:]:
         view = RigidPrimView(f"{env.env_ns}/env_.*/{button.name}/{body}", reset_xform_properties=False)
-        view.initialize(env.sim.physics_sim_view)
+        view.initialize(physics_sim_view(env.sim))
         button_views.append(view)
 
     def button_pos():
@@ -312,7 +313,7 @@ try:
 
     need_cams = bool(servers) or bool(args.record)
     if need_cams:
-        from isaacsim.sensors.camera import Camera
+        from aetos_multiam.compat import Camera
 
         env_prim = stage.GetPrimAtPath("/World/envs/env_0")
         bodies = [x for x in Usd.PrimRange(env_prim) if x.HasAPI(UsdPhysics.RigidBodyAPI)]

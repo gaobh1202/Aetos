@@ -29,6 +29,8 @@ import torch
 from omni_drones.robots.drone.hummingbird import Hummingbird as _Hummingbird
 from omni_drones.utils.torch import quat_axis, quat_rotate
 
+from aetos_multiam.compat import call_rotors
+
 from .drone_base import DroneSpec, register_drone
 
 #: Height of the rotor hubs above ``base_link``'s origin, metres (the asset's
@@ -63,7 +65,7 @@ class _Hummingbird340(_Hummingbird):
     def apply_action(self, actions: torch.Tensor) -> torch.Tensor:
         rotor_cmds = actions.expand(*self.shape, self.num_rotors)
         last_throttle = self.throttle.clone()
-        thrusts, moments = self.rotors(rotor_cmds, self.rotor_params)
+        thrusts, moments = call_rotors(self.rotors, rotor_cmds, self.rotor_params)
 
         rot = self.rot.reshape(-1, 4)
         n = rot.shape[0]

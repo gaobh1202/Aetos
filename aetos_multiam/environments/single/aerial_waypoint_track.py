@@ -35,7 +35,7 @@ from typing import List, Sequence
 import numpy as np
 import torch
 from tensordict import TensorDict
-from torchrl.data import Bounded, Composite, Unbounded
+from aetos_multiam.compat import Bounded, Composite, Unbounded
 
 from omni_drones.utils.torch import (
     euler_to_quaternion, quat_rotate, quat_rotate_inverse, quaternion_to_rotation_matrix,
@@ -247,7 +247,7 @@ class AerialWaypointTrack(CollaborativeAerialEnv):
         if not self.cfg.task.get("visuals", False):
             # Headless training: invisible prims are not loaded by the RTX renderer (RAM, build time).
             from pxr import UsdGeom
-            import isaacsim.core.utils.prims as prim_utils
+            from aetos_multiam.compat import prim_utils
             UsdGeom.Imageable(prim_utils.get_prim_at_path(self.template_env_ns)).MakeInvisible()
         return paths
 

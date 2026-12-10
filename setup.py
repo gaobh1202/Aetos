@@ -7,9 +7,11 @@ setup(
     packages=find_packages("."),
     install_requires=[
         "torch",
-        # Isaac Sim 6 line (torch 2.11, Python 3.12) -- ported against
-        # torchrl 0.15.0 + tensordict 0.15.6; 0.3.1 has no wheel for either.
-        "torchrl>=0.15",
+        # Isaac Sim 6 (Python 3.12, torch 2.11): torchrl 0.15.0 + tensordict 0.15.6.
+        # Isaac Sim 4.1 (Python 3.10): torchrl 0.3.1, which has no wheel for the former.
+        # aetos_multiam/compat.py covers the API difference between the two.
+        "torchrl>=0.15; python_version >= '3.11'",
+        "torchrl==0.3.1; python_version < '3.11'",
         "tensordict",
         "hydra-core",
         "omegaconf",

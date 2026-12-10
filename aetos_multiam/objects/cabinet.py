@@ -34,9 +34,9 @@ import math
 from pathlib import Path
 from typing import Sequence, Tuple
 
-import isaacsim.core.utils.prims as prim_utils
+from aetos_multiam.compat import prim_utils
 import torch
-from isaacsim.core.utils.stage import get_current_stage
+from aetos_multiam.compat import get_current_stage
 from pxr import Gf, PhysxSchema, UsdGeom, UsdPhysics
 
 from aetos_multiam.utils import pin_body_to_world

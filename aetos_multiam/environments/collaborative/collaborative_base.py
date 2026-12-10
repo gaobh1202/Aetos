@@ -28,7 +28,7 @@ from typing import List, Sequence
 
 import torch
 from tensordict import TensorDict
-from torchrl.data import Bounded, Composite, Unbounded
+from aetos_multiam.compat import Bounded, Composite, Unbounded
 
 from omni_drones.utils.torchrl import AgentSpec
 

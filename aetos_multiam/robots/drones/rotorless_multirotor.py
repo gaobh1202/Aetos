@@ -64,6 +64,8 @@ from omni_drones.robots import RobotBase
 from omni_drones.robots.drone.multirotor import MultirotorBase
 from omni_drones.utils.torch import quat_rotate
 
+from aetos_multiam.compat import call_rotors
+
 
 class RotorlessMultirotor(MultirotorBase):
     """``MultirotorBase`` for an asset with visual-only rotors.
@@ -148,7 +150,7 @@ class RotorlessMultirotor(MultirotorBase):
     def apply_action(self, actions: torch.Tensor) -> torch.Tensor:
         rotor_cmds = actions.expand(*self.shape, self.num_rotors)
         last_throttle = self.throttle.clone()
-        thrusts, moments = self.rotors(rotor_cmds, self.rotor_params)
+        thrusts, moments = call_rotors(self.rotors, rotor_cmds, self.rotor_params)
 
         # Rotate the static body-frame geometry into world frame with base_link's
         # own orientation -- the one thing MultirotorBase got from rotor poses.

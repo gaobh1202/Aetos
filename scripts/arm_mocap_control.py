@@ -46,8 +46,8 @@ ARMS = {
 simulation_app = init_simulation_app({"headless": args.test})
 try:
     import torch
-    from isaacsim.core.api.objects import VisualCuboid
-    from isaacsim.core.api.simulation_context import SimulationContext
+    from aetos_multiam.compat import VisualCuboid
+    from aetos_multiam.compat import SimulationContext
     from pxr import Gf, UsdLux, UsdPhysics
 
     import omni_drones.utils.kit as kit_utils

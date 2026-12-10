@@ -11,7 +11,7 @@ def body_bounds_local(path):
     Transform every mesh's vertices into the rigid body's frame. Do not
     assume that a USD's body origin is its visual bounding-box centre.
     """
-    from isaacsim.core.utils.stage import get_current_stage
+    from aetos_multiam.compat import get_current_stage
     stage = get_current_stage()
     body = stage.GetPrimAtPath(path)
     inv = UsdGeom.Xformable(body).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).GetInverse()
@@ -82,7 +82,7 @@ def bind_grip_friction(env):
     mu = env.cfg.task.get('grip_friction', None)
     if mu is None:
         return
-    from isaacsim.core.utils.stage import get_current_stage
+    from aetos_multiam.compat import get_current_stage
     roots = [f'{env.template_env_ns}/am_{i}_0' for i in range(env.num_agents)]
     presets = [str(env.cfg.task.aerial_manipulators[i].preset) for i in range(env.num_agents)]
     author_grip_friction(get_current_stage(), roots, mu, decompose=[r for r, p in zip(roots, presets) if p in DECOMPOSE_FINGERS])
@@ -126,7 +126,7 @@ def filter_payload_arm_contacts(env, objects):
     """Explicit opt-in approximation for kinematic carry; keep world contacts."""
     if not env.cfg.task.get('scripted_kinematic_grasp', False):
         return
-    from isaacsim.core.utils.stage import get_current_stage
+    from aetos_multiam.compat import get_current_stage
     stage = get_current_stage()
     for obj in objects:
         body=f'{env.template_env_ns}/{obj.name}/{obj.root_body_name}'

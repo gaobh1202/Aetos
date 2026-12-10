@@ -9,7 +9,8 @@ needed to mount a ``Button`` object against.
 
 from typing import List, Sequence
 
-from isaacsim.core.api.objects import FixedCuboid
+from aetos_multiam.compat import FixedCuboid
+
 
 from .arena_base import Arena
 

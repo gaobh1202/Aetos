@@ -165,7 +165,7 @@ try:
                  hover=hover, last_action=torch.tensor([[0.0, 0.0, 0.0, 2 * hover - 1]], device=dev),
                  arm_target=Q_STOW.clone(), cur=None, t0=0.0, ref=None, cams={}, conn=None, conn_release=None, act_k=-1, odom0=None)
         if args.arm_policy:
-            from isaacsim.sensors.camera import Camera
+            from aetos_multiam.compat import Camera
 
             gp = [g for g in grippers if f"/{'am_' + str(i)}" in g or True][i]
             root = gp.rsplit("/", 1)[0]

@@ -13,7 +13,7 @@ longer list, not a code change -- see ``cfg/task/Aerial*.yaml`` and
 import abc
 from typing import List, Optional, Sequence
 
-from isaacsim.core.api.simulation_context import SimulationContext
+from aetos_multiam.compat import SimulationContext
 
 from aetos_multiam.robots import AerialManipulatorBase, AerialManipulatorCfg, get_preset
 from aetos_multiam.scenes import Arena

@@ -65,10 +65,10 @@ if not args.fake:
 
 simulation_app = init_simulation_app({"headless": args.headless})
 
-import isaacsim.core.utils.prims as prim_utils
+from aetos_multiam.compat import prim_utils
 import omni.physx.scripts.utils as physx_script_utils
 import torch
-from isaacsim.core.api.simulation_context import SimulationContext
+from aetos_multiam.compat import SimulationContext
 from omni.kit.viewport.utility import get_active_viewport
 from omni.kit.viewport.utility.camera_state import ViewportCameraState
 from pxr import Gf, UsdPhysics

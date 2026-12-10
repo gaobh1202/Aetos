@@ -40,20 +40,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import numpy as np
-from isaacsim import SimulationApp
+from aetos_multiam.compat import SimulationApp
 
-# Isaac Sim >= 4.5 picks its own default python experience (the 4.1-era
-# `$EXP_PATH/omni.isaac.sim.python.kit` no longer exists).
-simulation_app = SimulationApp({"headless": True, "anti_aliasing": 1})
+# Isaac Sim 4.1 is given its `$EXP_PATH/omni.isaac.sim.python.kit` explicitly;
+# from 4.5 on that file no longer exists and SimulationApp picks its own default.
+_app_experience = os.path.join(os.environ.get("EXP_PATH", ""), "omni.isaac.sim.python.kit")
+simulation_app = SimulationApp(
+    {"headless": True, "anti_aliasing": 1},
+    **({"experience": _app_experience} if os.path.isfile(_app_experience) else {}),
+)
 
 import omni.usd
 from pxr import UsdLux, Gf
-from isaacsim.core.api.world import World
-from isaacsim.core.prims import SingleArticulation as Articulation
-from isaacsim.core.prims import SingleRigidPrim as RigidPrim
-from isaacsim.core.utils.viewports import set_camera_view
+from aetos_multiam.compat import World
+from aetos_multiam.compat import SingleArticulation as Articulation
+from aetos_multiam.compat import SingleRigidPrim as RigidPrim
+from aetos_multiam.compat import set_camera_view
 from omni.kit.viewport.utility import get_active_viewport, capture_viewport_to_file
-from isaacsim.core.prims import RigidPrim as RigidPrimView
+from aetos_multiam.compat import RigidPrimView
 
 from build_finger_1_rigid import build_finger_1_rigid
 

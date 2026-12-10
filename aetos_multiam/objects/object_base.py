@@ -6,8 +6,9 @@ cloning mechanism the robot uses); ``initialize`` then grabs an
 plunger) or a plain ``RigidPrimView`` (for rigid fixtures).
 """
 
-import isaacsim.core.utils.prims as prim_utils
-from isaacsim.core.api.simulation_context import SimulationContext
+from aetos_multiam.compat import prim_utils
+from aetos_multiam.compat import SimulationContext
+from aetos_multiam.compat import physics_sim_view
 from omni_drones.views import ArticulationView, RigidPrimView
 
 from aetos_multiam.utils import yaw_deg_to_quat
@@ -54,7 +55,7 @@ class AetosObject:
         # already taken out of the first, which is how a robot initialized
         # earlier ends up segfaulting on its next read (same trap as
         # AerialManipulationEnv._setup_references).
-        self._view.initialize(SimulationContext.instance().physics_sim_view)
+        self._view.initialize(physics_sim_view())
 
     def get_world_pose(self, clone: bool = False):
         """Root prim world pose -- good enough as a coarse position proxy for

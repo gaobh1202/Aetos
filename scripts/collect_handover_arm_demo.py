@@ -60,9 +60,9 @@ CLOSE = {k: r["grip_close"] for k, r in ROBOT.items()}
 simulation_app = init_simulation_app({"headless": not args.gui})
 try:
     import torch
-    from isaacsim.core.api.objects import FixedCuboid
-    from isaacsim.core.api.simulation_context import SimulationContext
-    from isaacsim.core.prims import RigidPrim as RigidPrimView
+    from aetos_multiam.compat import FixedCuboid
+    from aetos_multiam.compat import SimulationContext
+    from aetos_multiam.compat import RigidPrimView
     from pxr import Gf, Usd, UsdGeom, UsdPhysics
     from scipy.spatial.transform import Rotation as R
 
@@ -147,7 +147,7 @@ try:
             pin.CreateExcludeFromArticulationAttr(True)
             self.cams = {}
             if not args.no_cameras:
-                from isaacsim.sensors.camera import Camera
+                from aetos_multiam.compat import Camera
 
                 link_prim = [x for x in Usd.PrimRange(stage.GetPrimAtPath(self.root))
                              if x.GetName() == self.cfg["link"] and x.HasAPI(UsdPhysics.RigidBodyAPI)][0].GetPath().pathString

@@ -13,7 +13,7 @@ from typing import List
 
 import torch
 from tensordict import TensorDict
-from torchrl.data import Bounded, Composite, Unbounded
+from aetos_multiam.compat import Bounded, Composite, Unbounded
 
 from omni_drones.utils.torchrl import AgentSpec
 from omni_drones.views import RigidPrimView

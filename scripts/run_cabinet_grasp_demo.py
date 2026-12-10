@@ -115,6 +115,7 @@ import torch  # noqa: E402
 from torchrl.envs.utils import step_mdp  # noqa: E402
 
 from omni_drones.views import RigidPrimView  # noqa: E402
+from aetos_multiam.compat import physics_sim_view  # noqa: E402
 
 from aetos_multiam.controllers import make_pid_position_controller  # noqa: E402
 from aetos_multiam.environments import make as make_env  # noqa: E402
@@ -413,7 +414,7 @@ try:
     button_views = [button._view]
     for body in button.root_body_names[1:]:
         view = RigidPrimView(f"{env.env_ns}/env_.*/{button.name}/{body}", reset_xform_properties=False)
-        view.initialize(env.sim.physics_sim_view)
+        view.initialize(physics_sim_view(env.sim))
         button_views.append(view)
 
     def button_pose(view=None):
@@ -492,7 +493,7 @@ try:
         return np.stack([q_rot(q, e) for e in np.eye(3)], 1)
 
     if args.robot_cameras:
-        from isaacsim.sensors.camera import Camera
+        from aetos_multiam.compat import Camera
         from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
         stage = env.sim.stage

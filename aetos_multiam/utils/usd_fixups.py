@@ -8,7 +8,7 @@ were migrated from.
 import logging
 import math
 
-import isaacsim.core.utils.prims as prim_utils
+from aetos_multiam.compat import prim_utils
 import omni.physx.scripts.utils as physx_script_utils
 from pxr import Gf, Usd, UsdGeom, UsdPhysics, UsdShade
 

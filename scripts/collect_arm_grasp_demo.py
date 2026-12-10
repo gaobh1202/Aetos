@@ -116,9 +116,9 @@ DRONE_STATE_NAMES = ("drone_dx", "drone_dy", "drone_dz", "drone_dyaw", "drone_vx
 simulation_app = init_simulation_app({"headless": not args.gui})
 try:
     import torch
-    from isaacsim.core.api.objects import FixedCuboid
-    from isaacsim.core.prims import RigidPrim as RigidPrimView
-    from isaacsim.core.api.simulation_context import SimulationContext
+    from aetos_multiam.compat import FixedCuboid
+    from aetos_multiam.compat import RigidPrimView
+    from aetos_multiam.compat import SimulationContext
     from pxr import Gf, Usd, UsdGeom, UsdLux, UsdPhysics
     from scipy.spatial.transform import Rotation as R
 
@@ -156,7 +156,7 @@ try:
         FixedCuboid("/World/table", translation=(0.0, 0.0, TABLE_Z - 0.02), scale=np.array([1.4, 0.9, 0.04]),
                     color=np.array([0.55, 0.57, 0.6]))
     else:  # the bay, tables and painted target of environments/collaborative/aerial_transport.py
-        from isaacsim.core.api.objects import VisualCuboid
+        from aetos_multiam.compat import VisualCuboid
 
         import aetos_multiam.environments.collaborative.aerial_transport as at
         from aetos_multiam.scenes import WarehouseArena
@@ -197,7 +197,7 @@ try:
 
     cams = {}
     if not args.no_cameras:
-        from isaacsim.sensors.camera import Camera
+        from aetos_multiam.compat import Camera
 
         gripper_prim = [x for x in Usd.PrimRange(stage.GetPrimAtPath(root))
                         if x.GetName() == ROBOT["link"] and x.HasAPI(UsdPhysics.RigidBodyAPI)][0].GetPath().pathString

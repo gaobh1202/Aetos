@@ -50,8 +50,8 @@ from aetos_multiam import init_simulation_app
 
 simulation_app = init_simulation_app({"headless": True})
 
-import isaacsim.core.utils.prims as prim_utils
-from isaacsim.core.api.simulation_context import SimulationContext
+from aetos_multiam.compat import prim_utils
+from aetos_multiam.compat import SimulationContext
 from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 from aetos_multiam.robots.drones.ambench_600 import AMBENCH_600_USD_PATH

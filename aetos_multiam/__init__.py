@@ -2,7 +2,7 @@
 
 One robot *type* -- an aerial manipulator (drone + optional arm + optional
 gripper) -- composed from swappable drone / manipulator / gripper models,
-built on Isaac Sim's ``omni.isaac.core`` API (no IsaacLab dependency).
+built on Isaac Sim's core API, 4.1 or 6 (``compat.py``; no IsaacLab dependency).
 
 See ``docs/ARCHITECTURE.md`` for how this package's layout maps onto its
 reference projects (robosuite, dexmimicgen, OmniDrones, AM-bench).

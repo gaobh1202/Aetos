@@ -74,9 +74,9 @@ HANDLE_AIM = ROBOT.get("aim", HANDLE_AIM)
 simulation_app = init_simulation_app({"headless": not args.gui})
 try:
     import torch
-    from isaacsim.core.api.objects import FixedCuboid
-    from isaacsim.core.api.simulation_context import SimulationContext
-    from isaacsim.core.prims import RigidPrim as RigidPrimView
+    from aetos_multiam.compat import FixedCuboid
+    from aetos_multiam.compat import SimulationContext
+    from aetos_multiam.compat import RigidPrimView
     from pxr import Gf, Usd, UsdGeom, UsdPhysics
     from scipy.spatial.transform import Rotation as R
 
@@ -160,7 +160,7 @@ try:
     pin.CreateExcludeFromArticulationAttr(True)
     cams = {}
     if not args.no_cameras:
-        from isaacsim.sensors.camera import Camera
+        from aetos_multiam.compat import Camera
 
         link_prim = [x for x in Usd.PrimRange(stage.GetPrimAtPath(root)) if x.GetName() == cfg["link"] and x.HasAPI(UsdPhysics.RigidBodyAPI)][0].GetPath().pathString
         if "drives" in cfg:  # the cameras of scripts/arm_skill_robots.py

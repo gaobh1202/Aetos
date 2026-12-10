@@ -47,15 +47,17 @@ flies the hexa the under-actuated way for comparison.
 
 ## Installation
 
-> **Branch `isaacsim6`: this code runs on Isaac Sim 6.0, not 4.1.** GPUs too new
-> for Isaac Sim 4.1 (e.g. RTX PRO 6000 Blackwell, `sm_120`) need this branch. See
-> [Isaac Sim 6 setup](#isaac-sim-6-setup-branch-isaacsim6) right below; the
-> numbered 4.1 steps after it describe the original `main` branch stack and are
-> kept for reference only.
+> **One source tree for Isaac Sim 6.0 and Isaac Sim 4.1.** `aetos_multiam/compat.py`
+> picks the `isaacsim.*` / `omni.isaac.*` and torchrl names of the running install;
+> the OmniDrones patch is chosen when it is applied (`apply.sh <checkout> 6` or `4`).
+> GPUs too new for Isaac Sim 4.1 (e.g. RTX PRO 6000 Blackwell, `sm_120`) need 6: see
+> [Isaac Sim 6 setup](#isaac-sim-6-setup) right below, then the numbered
+> [4.1 steps](#isaac-sim-41-setup). Everything added since the port was developed and
+> run on Isaac Sim 6 only.
 
-### Isaac Sim 6 setup (branch `isaacsim6`)
+### Isaac Sim 6 setup
 
-Stack this branch was ported and run on:
+Stack the port was done and run on:
 
 | | version |
 |---|---|
@@ -79,7 +81,7 @@ pip install torchrl tensordict hydra-core omegaconf einops tqdm setproctitle \
 # 3. OmniDrones (the fork + this repo's patch, both already ported to Isaac Sim 6)
 git clone https://github.com/gaobh1202/amov_omni.git OmniDrones
 cd OmniDrones && git checkout "$(cat /path/to/Aetos/third_party/omnidrones/BASE_COMMIT)"
-bash /path/to/Aetos/third_party/omnidrones/apply.sh .
+bash /path/to/Aetos/third_party/omnidrones/apply.sh . 6
 pip install --no-deps -e .
 
 # 4. this repo, then the assets (docs/ASSETS.md)
@@ -91,7 +93,7 @@ more -- the pip-installed `isaacsim` package is importable as-is. What changed i
 the code relative to 4.1 is summarised in
 [`third_party/omnidrones/README.md`](third_party/omnidrones/README.md).
 
-### Isaac Sim 4.1 setup (branch `main`, reference)
+### Isaac Sim 4.1 setup
 
 Linux only -- Isaac Sim does not support Windows. The stack below is what
 this benchmark is developed and tested on; the Isaac Sim / Python / torch
@@ -167,7 +169,7 @@ fork plus the changes kept in `third_party/omnidrones/` (see its README):
 ```bash
 git clone https://github.com/gaobh1202/amov_omni.git OmniDrones
 cd OmniDrones && git checkout "$(cat /path/to/Aetos_MultiAM/third_party/omnidrones/BASE_COMMIT)"
-bash /path/to/Aetos_MultiAM/third_party/omnidrones/apply.sh .
+bash /path/to/Aetos_MultiAM/third_party/omnidrones/apply.sh . 4
 pip install -e .
 pip install -e /path/to/Aetos_MultiAM
 ```

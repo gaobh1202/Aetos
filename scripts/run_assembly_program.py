@@ -168,7 +168,7 @@ try:
                  arm_target=torch.cat([home, torch.tensor([rcfg["open"]], device=dev)]), arm_goal=None,
                  cur=None, seg=None, t0=0.0, ref=None, cams={}, act_k=-1, odom0=None, frames=[], gear=None, lost=None)
         if servers:
-            from isaacsim.sensors.camera import Camera
+            from aetos_multiam.compat import Camera
 
             link_prim = [x for x in Usd.PrimRange(env_prim) if x.GetName() == rcfg["link"] and x.HasAPI(UsdPhysics.RigidBodyAPI)
                          and f"/am_{i}_" in x.GetPath().pathString][0].GetPath().pathString

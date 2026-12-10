@@ -8,19 +8,25 @@ at the commit in `BASE_COMMIT`, plus local changes that are not on that fork yet
 - `overlay/`: files that do not exist on the fork (controller gains for the Aetos drones,
   `amov_drone_arm_1.yaml`, the arm-trajectory / shelf-grasp envs and their configs, scripts).
 
+Both exist once per Isaac Sim version. `aetos.patch` and `overlay/` are for Isaac Sim 6 and
+also carry the port of OmniDrones itself (below). `isaacsim4/aetos.patch` is the same set of
+Aetos changes on the fork's own Isaac Sim 4.1 code, and `isaacsim4/overlay/` holds the three
+overlay files that differ on 4.1; the rest of `overlay/` is shared. `aetos_multiam` itself is
+one tree for both (`aetos_multiam/compat.py`).
+
 Set up:
 
     git clone https://github.com/gaobh1202/amov_omni.git OmniDrones
     cd OmniDrones && git checkout "$(cat /path/to/Aetos_MultiAM/third_party/omnidrones/BASE_COMMIT)"
-    bash /path/to/Aetos_MultiAM/third_party/omnidrones/apply.sh .
+    bash /path/to/Aetos_MultiAM/third_party/omnidrones/apply.sh . 6    # or 4, the Isaac Sim major version
     pip install -e .
 
-## Isaac Sim 6 port (branch `isaacsim6`)
+## Isaac Sim 6 port
 
-On this branch `aetos.patch` and `overlay/` also carry the port of OmniDrones itself
-from Isaac Sim 4.1 to 6.0 (Python 3.12, torch 2.11, torchrl 0.15) -- `apply.sh` on a
-checkout at `BASE_COMMIT` gives a tree that runs on Isaac Sim 6. What the port had to
-change, in both OmniDrones and `aetos_multiam`:
+`aetos.patch` and `overlay/` also carry the port of OmniDrones itself from Isaac Sim 4.1
+to 6.0 (Python 3.12, torch 2.11, torchrl 0.15) -- `apply.sh <checkout> 6` on a checkout at
+`BASE_COMMIT` gives a tree that runs on Isaac Sim 6. What differs between the two, in
+OmniDrones (two patches) and in `aetos_multiam` (handled by `aetos_multiam/compat.py`):
 
 | 4.1 | 6.0 |
 |---|---|

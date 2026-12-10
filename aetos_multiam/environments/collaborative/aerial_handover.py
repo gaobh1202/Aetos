@@ -26,7 +26,7 @@ per-agent goal reward.
 from typing import List, Sequence
 
 import numpy as np
-from isaacsim.core.api.objects import FixedCuboid
+from aetos_multiam.compat import FixedCuboid
 
 from aetos_multiam.objects import Hammer, ToteBox
 from aetos_multiam.scenes import WarehouseArena
@@ -85,7 +85,7 @@ class AerialHandover(CollaborativeAerialEnv):
         hx, hy, _ = self.hammer_pickup_position
         self.hammer.translation = self.hammer.resting_translation(hx, hy, TABLE_TOP_Z_M)
         self.hammer.spawn(ns)
-        from isaacsim.core.utils.stage import get_current_stage
+        from aetos_multiam.compat import get_current_stage
         from aetos_multiam.tasks.scene_geometry import configure_hammer_collision
         configure_hammer_collision(get_current_stage(),f'{ns}/hammer',
                 self.cfg.task.get('demo_hammer_convex_decomposition',False))

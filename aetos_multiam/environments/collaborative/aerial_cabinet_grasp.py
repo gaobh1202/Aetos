@@ -182,7 +182,7 @@ class AerialCabinetGrasp(CollaborativeAerialEnv):
         grasp is then judged geometrically, see
         ``scripts/run_cabinet_grasp_demo.py``. Off by default: a policy that
         is meant to feel the handle needs these contacts."""
-        from isaacsim.core.utils.stage import get_current_stage
+        from aetos_multiam.compat import get_current_stage
         from pxr import Usd, UsdPhysics
 
         from aetos_multiam.objects.cabinet import ARTICULATION_NAME
